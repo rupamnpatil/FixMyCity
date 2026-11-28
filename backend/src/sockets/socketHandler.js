@@ -8,8 +8,14 @@ const initSocket = (io) => {
       const token = socket.handshake.auth?.token;
       if (!token) return next(new Error('No token'));
       const decoded = jwt.verify(token, process.env.JWT_SECRET);
-      const user = await User.findById(decoded.id);
+      const user = await User.findById(decoded.id).select(
+        '-password -phoneOtp -emailOtp -resetPasswordOtp'
+      );
       if (!user) return next(new Error('User not found'));
+      const tokenTv = typeof decoded.tv === 'number' ? decoded.tv : 0;
+      const userTv = typeof user.tokenVersion === 'number' ? user.tokenVersion : 0;
+      if (tokenTv !== userTv) return next(new Error('Session invalidated'));
+      if (user.isSuspended) return next(new Error('Account suspended'));
       socket.user = user;
       next();
     } catch (err) {
@@ -19,14 +25,26 @@ const initSocket = (io) => {
 
   io.on('connection', (socket) => {
     const user = socket.user;
-    console.log(`🔌 Socket connected: ${user.email} (${user.role})`);
+    if (process.env.NODE_ENV !== 'production') {
+      console.log(`🔌 Socket connected: ${user.email} (${user.role})`);
+    }
 
-    // Each user joins their own private room for direct events
     socket.join(`user:${user._id}`);
-    if (user.role === 'admin') socket.join('admins');
+
+    if (user.role === 'admin') {
+      if (user.authorityId) {
+        socket.join(`admins:ward:${user.authorityId}`);
+      } else {
+        socket.join('admins:global');
+      }
+    } else {
+      socket.join('citizens');
+    }
 
     socket.on('disconnect', () => {
-      console.log(`🔌 Socket disconnected: ${user.email}`);
+      if (process.env.NODE_ENV !== 'production') {
+        console.log(`🔌 Socket disconnected: ${user.email}`);
+      }
     });
   });
 };

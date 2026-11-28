@@ -1,6 +1,50 @@
+const mongoose = require('mongoose');
 const User = require('../models/User');
 const Report = require('../models/Report');
+const Notification = require('../models/Notification');
+const Authority = require('../models/Authority');
 const { refreshUserBadges, BADGE_RULES } = require('../services/gamificationService');
+const { signToken, serializeUser } = require('./authController');
+const disconnectUser = require('../sockets/disconnectUser');
+
+const escapeRegex = (str) => String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+exports.escapeRegex = escapeRegex;
+
+/**
+ * Anonymize user civic records while removing all personal PII and indexed vote/flag links.
+ * Preserves public infrastructure history without full-collection scans.
+ */
+const anonymizeUserReportsAndInteractions = async (userId) => {
+  await Promise.all([
+    Report.updateMany(
+      { reporterId: userId },
+      { $set: { reporterId: null, isReporterDeleted: true } }
+    ),
+    Report.updateMany(
+      { 'corroborations.userId': userId },
+      { $set: { 'corroborations.$[elem].userId': null } },
+      { arrayFilters: [{ 'elem.userId': userId }] }
+    ),
+    Report.updateMany(
+      { upvotes: userId },
+      { $pull: { upvotes: userId } }
+    ),
+    Report.updateMany(
+      { 'flags.userId': userId },
+      { $pull: { flags: { userId } } }
+    ),
+  ]);
+
+  // Synchronize upvoteCount accurately for reports that had this user's vote
+  await Report.updateMany(
+    {
+      upvoteCount: { $gt: 0 },
+      $expr: { $ne: ['$upvoteCount', { $size: { $ifNull: ['$upvotes', []] } }] },
+    },
+    [{ $set: { upvoteCount: { $size: { $ifNull: ['$upvotes', []] } } } }]
+  );
+};
 
 exports.getMyStats = async (req, res) => {
   const data = await refreshUserBadges(req.user._id);
@@ -20,10 +64,15 @@ exports.getMyStats = async (req, res) => {
 };
 
 exports.getLeaderboard = async (req, res) => {
-  const users = await User.find({ role: 'citizen' })
+  const selectFields =
+    req.user?.role === 'admin'
+      ? 'name email phone isPhoneVerified isEmailVerified points badges'
+      : 'name isPhoneVerified isEmailVerified points badges';
+
+  const users = await User.find({ role: 'citizen', isSuspended: { $ne: true } })
     .sort('-points')
     .limit(10)
-    .select('name points badges');
+    .select(selectFields);
 
   res.json({ success: true, leaderboard: users });
 };
@@ -32,4 +81,285 @@ exports.getUserById = async (req, res) => {
   const user = await User.findById(req.params.id).select('name points badges createdAt');
   if (!user) return res.status(404).json({ success: false, message: 'User not found' });
   res.json({ success: true, user });
+};
+
+exports.updateMe = async (req, res) => {
+  const { name, phone } = req.body;
+  const user = await User.findById(req.user._id).populate('authorityId', 'name department');
+  if (!user) return res.status(404).json({ success: false, message: 'User not found' });
+
+  if (name !== undefined) {
+    const cleanName = String(name).trim();
+    if (!cleanName) {
+      return res.status(400).json({ success: false, message: 'Name cannot be empty.' });
+    }
+    user.name = cleanName;
+  }
+
+  if (phone !== undefined) {
+    const cleanPhone = String(phone).trim();
+    if (cleanPhone !== (user.phone || '')) {
+      user.phone = cleanPhone;
+      user.isPhoneVerified = false;
+      user.phoneOtp = null;
+      user.phoneOtpExpires = null;
+    }
+  }
+
+  await user.save();
+  res.json({
+    success: true,
+    user: serializeUser(user),
+  });
+};
+
+exports.registerPushToken = async (req, res) => {
+  const { token } = req.body;
+  if (!token || typeof token !== 'string' || token.length > 256) {
+    return res.status(400).json({ success: false, message: 'Valid push token is required.' });
+  }
+  await User.findByIdAndUpdate(req.user._id, { fcmToken: token.trim() });
+  res.json({ success: true, message: 'Push token registered.' });
+};
+
+exports.changeMyPassword = async (req, res) => {
+  const { currentPassword, newPassword } = req.body;
+  if (!currentPassword || !newPassword) {
+    return res
+      .status(400)
+      .json({ success: false, message: 'Current and new password are required.' });
+  }
+  if (String(newPassword).length < 8) {
+    return res
+      .status(400)
+      .json({ success: false, message: 'New password must be at least 8 characters.' });
+  }
+
+  const user = await User.findById(req.user._id).select('+password');
+  if (!user || !(await user.comparePassword(currentPassword))) {
+    return res.status(401).json({ success: false, message: 'Current password is incorrect.' });
+  }
+
+  user.password = newPassword;
+  user.tokenVersion = (user.tokenVersion || 0) + 1;
+  await user.save();
+  disconnectUser(req, user._id);
+
+  res.json({
+    success: true,
+    message: 'Password updated successfully. All other sessions have been signed out.',
+    token: signToken(user),
+  });
+};
+
+/**
+ * DELETE /api/users/me
+ * Requires password confirmation and anonymizes public civic history rather than erasing ward records.
+ */
+exports.deleteMyAccount = async (req, res) => {
+  const password = req.body?.password;
+  if (!password) {
+    return res.status(400).json({
+      success: false,
+      message: 'Please enter your current password to confirm account deletion.',
+    });
+  }
+
+  const user = await User.findById(req.user._id).select('+password');
+  if (!user || !(await user.comparePassword(String(password)))) {
+    return res.status(401).json({
+      success: false,
+      message: 'Incorrect password. Account was not deleted.',
+    });
+  }
+
+  if (req.user.role === 'admin') {
+    const adminCount = await User.countDocuments({ role: 'admin', isSuspended: { $ne: true } });
+    if (adminCount <= 1) {
+      return res.status(400).json({
+        success: false,
+        message: 'Cannot delete the only active administrator account.',
+      });
+    }
+  }
+
+  const userId = req.user._id;
+  await Promise.all([
+    anonymizeUserReportsAndInteractions(userId),
+    Notification.deleteMany({ userId }),
+  ]);
+  await User.findByIdAndDelete(userId);
+  disconnectUser(req, userId);
+
+  res.json({
+    success: true,
+    message: 'Your personal account has been deleted and your civic history anonymized.',
+  });
+};
+
+/**
+ * GET /api/users (Super Admin only)
+ */
+exports.getAllUsers = async (req, res) => {
+  const { role, search, status } = req.query;
+  const filter = {};
+
+  if (role === 'citizen' || role === 'admin') {
+    filter.role = role;
+  }
+  if (status === 'suspended') {
+    filter.isSuspended = true;
+  } else if (status === 'active') {
+    filter.isSuspended = { $ne: true };
+  }
+  if (search && String(search).trim()) {
+    const safePattern = escapeRegex(String(search).trim().slice(0, 64));
+    const regex = new RegExp(safePattern, 'i');
+    filter.$or = [{ name: regex }, { email: regex }, { phone: regex }];
+  }
+
+  const [users, reportCounts] = await Promise.all([
+    User.find(filter)
+      .populate('authorityId', 'name department')
+      .select('-password -phoneOtp -emailOtp -resetPasswordOtp')
+      .sort('-createdAt')
+      .limit(200)
+      .lean(),
+    Report.aggregate([
+      { $match: { reporterId: { $ne: null } } },
+      { $group: { _id: '$reporterId', count: { $sum: 1 } } },
+    ]),
+  ]);
+
+  const countMap = new Map(reportCounts.map((r) => [String(r._id), r.count]));
+  const enriched = users.map((u) => ({
+    ...u,
+    reportCount: countMap.get(String(u._id)) || 0,
+  }));
+
+  res.json({ success: true, count: enriched.length, users: enriched });
+};
+
+/**
+ * POST /api/users/admin (Super Admin only)
+ */
+exports.createOfficer = async (req, res) => {
+  const { name, email, password, authorityId } = req.body;
+  if (!name || !email || !password) {
+    return res
+      .status(400)
+      .json({ success: false, message: 'Name, email, and password are required.' });
+  }
+  if (String(password).length < 8) {
+    return res
+      .status(400)
+      .json({ success: false, message: 'Password must be at least 8 characters.' });
+  }
+
+  const normalizedEmail = String(email).trim().toLowerCase();
+  const exists = await User.findOne({ email: normalizedEmail });
+  if (exists) {
+    return res.status(409).json({ success: false, message: 'Email is already registered.' });
+  }
+
+  let validAuthorityId = null;
+  if (authorityId) {
+    if (!mongoose.Types.ObjectId.isValid(authorityId)) {
+      return res.status(400).json({ success: false, message: 'Invalid authority ID.' });
+    }
+    const authExists = await Authority.findById(authorityId);
+    if (!authExists) {
+      return res.status(404).json({ success: false, message: 'Selected ward zone not found.' });
+    }
+    validAuthorityId = authorityId;
+  }
+
+  const officer = await User.create({
+    name: String(name).trim(),
+    email: normalizedEmail,
+    password,
+    role: 'admin',
+    authorityId: validAuthorityId,
+    isEmailVerified: true,
+  });
+
+  const populated = await User.findById(officer._id)
+    .populate('authorityId', 'name department')
+    .select('-password -phoneOtp -emailOtp -resetPasswordOtp');
+
+  res.status(201).json({ success: true, user: populated });
+};
+
+/**
+ * PATCH /api/users/:id/status (Super Admin only)
+ */
+exports.updateUserByAdmin = async (req, res) => {
+  const { id } = req.params;
+  if (!mongoose.Types.ObjectId.isValid(id)) {
+    return res.status(400).json({ success: false, message: 'Invalid user ID.' });
+  }
+
+  if (String(id) === String(req.user._id)) {
+    return res
+      .status(400)
+      .json({ success: false, message: 'You cannot suspend or demote your own account.' });
+  }
+
+  const user = await User.findById(id);
+  if (!user) return res.status(404).json({ success: false, message: 'User not found.' });
+
+  const { isSuspended, role, authorityId } = req.body;
+  let revokeTokens = false;
+
+  if (typeof isSuspended === 'boolean' && isSuspended !== user.isSuspended) {
+    user.isSuspended = isSuspended;
+    if (isSuspended) revokeTokens = true;
+  }
+  if ((role === 'citizen' || role === 'admin') && role !== user.role) {
+    user.role = role;
+    revokeTokens = true;
+  }
+  if (authorityId !== undefined && String(authorityId || '') !== String(user.authorityId || '')) {
+    if (authorityId && (!mongoose.Types.ObjectId.isValid(authorityId) || !(await Authority.exists({ _id: authorityId })))) {
+      return res.status(400).json({ success: false, message: 'Choose an existing municipal ward.' });
+    }
+    user.authorityId = authorityId || null;
+    revokeTokens = true;
+  }
+
+  if (revokeTokens) {
+    user.tokenVersion = (user.tokenVersion || 0) + 1;
+  }
+
+  await user.save();
+  if (revokeTokens) disconnectUser(req, user._id);
+
+  const populated = await User.findById(user._id)
+    .populate('authorityId', 'name department')
+    .select('-password -phoneOtp -emailOtp -resetPasswordOtp');
+
+  res.json({ success: true, user: populated });
+};
+
+/**
+ * DELETE /api/users/:id (Super Admin only)
+ */
+exports.deleteUserByAdmin = async (req, res) => {
+  const { id } = req.params;
+  if (!mongoose.Types.ObjectId.isValid(id)) {
+    return res.status(400).json({ success: false, message: 'Invalid user ID.' });
+  }
+  if (String(id) === String(req.user._id)) {
+    return res
+      .status(400)
+      .json({ success: false, message: 'You cannot delete your own admin account here.' });
+  }
+
+  const deleted = await User.findByIdAndDelete(id);
+  if (!deleted) return res.status(404).json({ success: false, message: 'User not found.' });
+
+  await Promise.all([anonymizeUserReportsAndInteractions(id), Notification.deleteMany({ userId: id })]);
+  disconnectUser(req, id);
+
+  res.json({ success: true, message: 'User deleted and civic records anonymized.', id });
 };

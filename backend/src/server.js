@@ -13,9 +13,10 @@ const mongoose = require('mongoose');
 const app = require('./app');
 const connectDB = require('./config/db');
 const initSocket = require('./sockets/socketHandler');
+const { corsOriginCallback } = require('./utils/corsConfig');
 
 const PORT = process.env.PORT || 5000;
-const SERVER_TIMEOUT = parseInt(process.env.SERVER_TIMEOUT, 10) || 600000; // 10 minutes
+const REQUEST_TIMEOUT_MS = parseInt(process.env.REQUEST_TIMEOUT_MS, 10) || 30000;
 
 (async () => {
   // Attempt database connection
@@ -23,7 +24,6 @@ const SERVER_TIMEOUT = parseInt(process.env.SERVER_TIMEOUT, 10) || 600000; // 10
     await connectDB();
   } catch (err) {
     console.warn('⚠️ Starting HTTP & WebSocket server in standby mode while database reconnects...');
-    // Schedule periodic reconnection
     const retryInterval = setInterval(async () => {
       try {
         if (mongoose.connection.readyState === 0) {
@@ -39,35 +39,18 @@ const SERVER_TIMEOUT = parseInt(process.env.SERVER_TIMEOUT, 10) || 600000; // 10
 
   const server = http.createServer(app);
 
-  // === Fix for "Upstream idle timeout exceeded" ===
-  server.timeout = SERVER_TIMEOUT;
-  server.keepAliveTimeout = SERVER_TIMEOUT;
-  server.headersTimeout = SERVER_TIMEOUT + 10000;
-  server.requestTimeout = SERVER_TIMEOUT;
-
-  // Request timeout middleware: prevent hanging requests
-  app.use((req, res, next) => {
-    const timeout = setTimeout(() => {
-      if (!res.headersSent) {
-        res.status(504).json({
-          success: false,
-          error: 'Request timeout',
-          message: 'The server took too long to respond. Please try again.',
-        });
-      }
-    }, SERVER_TIMEOUT);
-
-    res.on('finish', () => clearTimeout(timeout));
-    res.on('close', () => clearTimeout(timeout));
-    next();
-  });
+  server.requestTimeout = REQUEST_TIMEOUT_MS;
+  server.timeout = REQUEST_TIMEOUT_MS;
+  server.keepAliveTimeout = 65000;
+  server.headersTimeout = 66000;
 
   const io = new Server(server, {
     cors: {
-      origin: '*',
+      origin: corsOriginCallback,
       methods: ['GET', 'POST'],
+      credentials: true,
     },
-    pingTimeout: SERVER_TIMEOUT,
+    pingTimeout: 20000,
     pingInterval: 25000,
     transports: ['websocket', 'polling'],
   });

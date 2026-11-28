@@ -1,0 +1,219 @@
+.atlas-public {
+  --paper: #fafaf4;
+  --forest: #113f33;
+  --moss: #216b51;
+  --muted: #52645a;
+  color: #172f26;
+  background: var(--paper);
+}
+.public-container { width: min(100%, 1380px); margin-inline: auto; padding-inline: clamp(1.1rem, 4vw, 4rem); }
+.public-header { background: #fff; border-bottom: 1px solid #dfe6dc; }
+.public-navigation, .public-nav-actions, .public-actions, .public-track, .public-kicker, .report-location {
+  display: flex;
+  align-items: center;
+}
+.public-navigation { min-height: 70px; justify-content: space-between; gap: .65rem; }
+.public-navigation .civic-brand { font-size: 1.25rem; }
+.public-nav-actions { gap: clamp(.45rem, 2vw, 1.65rem); font-size: .875rem; font-weight: 650; }
+.public-nav-actions select { max-width: 100%; min-height: 44px; padding-inline: .4rem; }
+.public-how-link:hover, .public-footer a:hover { text-decoration: underline; text-underline-offset: .2em; }
+.public-hero { background: linear-gradient(118deg, #fcfbf5 10%, #f4f5e9 74%, #eaf0e3); }
+.public-hero-grid { display: grid; align-items: center; gap: 2rem; padding-block: clamp(2.3rem, 4.3vw, 4.3rem); }
+.public-kicker {
+  gap: .45rem;
+  color: var(--moss);
+  font-size: .78rem;
+  font-weight: 750;
+  letter-spacing: .075em;
+  text-transform: uppercase;
+}
+.public-intro h1 {
+  margin-top: 1.15rem;
+  font-size: clamp(2.65rem, 4.85vw, 4.4rem);
+  line-height: 1.06;
+  letter-spacing: -.065em;
+  font-weight: 750;
+}
+.public-intro h1 em {
+  display: block;
+  color: var(--moss);
+  font-family: 'PT Serif', Georgia, serif;
+  font-size: 1.08em;
+  font-weight: 500;
+  letter-spacing: -.055em;
+  text-wrap: balance;
+}
+.public-intro h1:not(:lang(en)), .public-intro h1:not(:lang(en)) em { letter-spacing: -.025em; line-height: 1.28; }
+.public-description { max-width: 40ch; margin-top: 1.2rem; color: var(--muted); font-size: clamp(1rem, 1.45vw, 1.18rem); line-height: 1.6; }
+.public-actions { margin-top: 1.6rem; flex-wrap: wrap; gap: .45rem 1.2rem; }
+.public-actions .civic-button { background: var(--forest); border-radius: 9px; min-height: 48px; padding-inline: 1.05rem; }
+.public-actions .civic-button:hover { background: #20694f; }
+.public-track { min-height: 44px; gap: .45rem; color: var(--forest); font-size: .9rem; font-weight: 700; text-decoration: underline; text-decoration-color: #a7bcae; text-underline-offset: 4px; }
+.public-track:hover { text-decoration-color: currentColor; }
+
+.atlas-report-preview {
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid #cfdbcf;
+  border-radius: 16px;
+  background: #fff;
+  box-shadow: 0 16px 40px -28px #24473580;
+}
+.atlas-report-preview .repair-comparison { position: relative; border: 0; border-radius: 0; }
+.atlas-report-preview .repair-comparison-photo { width: 100%; aspect-ratio: 1.85; background: #d9e3d8; }
+.atlas-report-preview .repair-comparison-photo img { object-position: center 60%; }
+.atlas-report-preview .repair-comparison-handle {
+  width: 44px;
+  height: 44px;
+  color: var(--forest);
+  box-shadow: 0 2px 10px #132f2b59;
+}
+.atlas-report-preview .repair-comparison figcaption {
+  position: absolute;
+  bottom: .65rem;
+  left: .65rem;
+  max-width: calc(100% - 1.3rem);
+  padding: .23rem .6rem;
+  border-radius: 6px;
+  background: #11251ee6;
+  color: #fff;
+  pointer-events: none;
+}
+.atlas-report-preview .repair-comparison figcaption :is(label, span) { font-size: .78rem; line-height: 1.4; }
+/* The photo is the pointer target. The native range keeps its keyboard and screen-reader controls. */
+.atlas-report-preview .repair-comparison input { position: absolute; width: 1px; min-width: 0; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.atlas-report-preview .repair-comparison:focus-within .repair-comparison-handle { outline: 3px solid #126b4a; outline-offset: 3px; }
+.atlas-report-preview-header { display: flex; align-items: end; justify-content: space-between; gap: .3rem 1rem; flex-wrap: wrap; padding: 1rem 1.25rem .6rem; }
+.atlas-report-preview-header .public-kicker { font-size: .72rem; }
+.atlas-report-preview-header h2 { margin-top: .2rem; font-size: clamp(1.15rem, 1.85vw, 1.55rem); font-weight: 750; letter-spacing: -.04em; line-height: 1.2; }
+.report-location { gap: .3rem; color: var(--muted); font-size: .8rem; }
+.atlas-report-preview-status { padding: 0 1.25rem 1rem; }
+.atlas-report-stages { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); border-bottom: 1px solid #dde5db; }
+.atlas-report-stage {
+  display: flex;
+  min-height: 44px;
+  align-items: center;
+  justify-content: center;
+  gap: .4rem;
+  border-bottom: 2px solid transparent;
+  color: var(--muted);
+  font-size: .84rem;
+  font-weight: 650;
+  cursor: pointer;
+  transition: color 150ms, border-color 150ms;
+}
+.report-stage-icon { display: grid; flex: none; width: 23px; height: 23px; place-items: center; border-radius: 50%; background: #f0f3ed; }
+.atlas-report-stage[aria-pressed='true'] { color: var(--moss); border-color: var(--moss); }
+.atlas-report-stage[aria-pressed='true'] .report-stage-icon { color: #fff; background: var(--moss); }
+.atlas-report-stage:hover { color: var(--forest); background: #f6f9f3; }
+.atlas-report-stage:focus-visible { outline-offset: -2px; }
+.atlas-report-preview-status > p { margin-top: .55rem; }
+
+.public-report-shortcuts {
+  border-top: 1px solid #dfe6dc;
+  background: #fff;
+}
+.public-report-shortcuts-inner {
+  display: grid;
+  align-items: center;
+  gap: .85rem;
+  padding-block: 1.1rem;
+}
+.public-report-shortcuts h2 {
+  color: var(--forest);
+  font-size: clamp(.95rem, 1.4vw, 1.2rem);
+  font-weight: 750;
+}
+.public-report-shortcuts ul {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .55rem;
+}
+.public-report-shortcuts a {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: .4rem;
+  min-height: 52px;
+  padding: .35rem .5rem;
+  border: 1px solid #cfdccf;
+  border-radius: 9px;
+  color: var(--forest);
+  font-size: .875rem;
+  font-weight: 650;
+  line-height: 1.25;
+  transition: background 150ms, border-color 150ms;
+}
+.public-report-shortcuts a:hover { border-color: var(--moss); background: #f2f7ed; }
+.public-report-shortcut-icon {
+  display: grid;
+  width: 29px;
+  height: 29px;
+  place-items: center;
+  border-radius: 6px;
+  background: #e7efdf;
+  color: var(--forest);
+}
+.public-report-shortcut-arrow { color: var(--moss); }
+@media (min-width: 720px) {
+  .public-report-shortcuts ul { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+@media (min-width: 960px) {
+  .public-report-shortcuts-inner { grid-template-columns: auto minmax(0, 1fr); gap: clamp(1.2rem, 4vw, 4rem); }
+}
+@media (max-width: 360px) {
+  .public-report-shortcuts a { grid-template-columns: auto minmax(0, 1fr); font-size: .8rem; }
+  .public-report-shortcut-arrow { display: none; }
+}
+
+.public-totals { color: #fff; background: var(--forest); }
+.public-totals-inner { display: flex; align-items: center; gap: clamp(1.5rem, 6vw, 6rem); padding-block: 1.45rem; }
+.public-totals h2 { color: #d1e4d2; font-size: .85rem; font-weight: 650; }
+.public-totals dl { display: grid; flex: 1; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.public-totals dl > div { display: flex; flex-direction: column-reverse; align-items: flex-start; justify-content: end; padding-inline: clamp(.65rem, 3vw, 2.5rem); border-left: 1px solid #517062; }
+.public-totals dt { color: #dce8df; font-size: .875rem; }
+.public-totals dd { display: flex; align-items: center; gap: .6rem; font-size: clamp(1.65rem, 2.5vw, 2.4rem); font-variant-numeric: tabular-nums; font-weight: 650; line-height: 1.1; }
+.public-totals dd svg { color: #b6d9bf; }
+.public-guide { padding-block: clamp(2.6rem, 6vw, 5.4rem); }
+.public-section-title { font-size: clamp(1.85rem, 3.3vw, 3.15rem); line-height: 1.15; font-weight: 750; letter-spacing: -.055em; }
+.public-guide-grid, .public-portals { display: grid; }
+.public-guide-grid { gap: 1.2rem; margin-top: 1.65rem; }
+.public-guide-grid article { display: grid; grid-template-columns: auto 1fr; align-items: center; column-gap: .8rem; align-content: start; border-top: 1px solid #cad8cb; padding-top: 1.05rem; }
+.public-guide-grid h3, .public-portals h2 { font-size: 1.2rem; font-weight: 750; letter-spacing: -.03em; }
+.public-guide-grid p { grid-column: 2; }
+.public-guide-grid p, .public-portals p { color: var(--muted); line-height: 1.6; }
+.public-portals { gap: 1rem; padding-bottom: clamp(2.5rem, 5vw, 5rem); }
+.public-portals article { padding: clamp(1.25rem, 3vw, 2rem); border-radius: 15px; background: #e7efdf; }
+.public-portals article:last-child { background: #e9eeea; }
+.public-portals h2 { margin-block: .7rem .25rem; }
+.public-portals a { display: inline-flex; min-height: 44px; align-items: center; color: var(--forest); font-weight: 700; text-decoration: underline; text-underline-offset: .22em; }
+.public-footer { border-top: 1px solid var(--civic-line); background: #fff; }
+.public-footer > div, .public-footer nav { display: flex; align-items: center; flex-wrap: wrap; gap: 1rem; }
+.public-footer > div { padding-block: 1.2rem; justify-content: space-between; }
+.public-footer nav { color: var(--muted); font-size: .875rem; }
+@media (min-width: 960px) {
+  .public-hero-grid { grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr); gap: clamp(2rem, 4.8vw, 4.5rem); }
+  .public-intro h1 em { font-size: 1em; }
+}
+@media (min-width: 720px) {
+  .public-guide-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .public-portals { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 719px) {
+  body:has(.atlas-public) .atlas-demo-switcher { bottom: max(.55rem, env(safe-area-inset-bottom)); }
+  .public-how-link { display: none; }
+  .public-hero-grid { gap: 1.5rem; padding-block: 2rem; }
+  .public-intro h1 { margin-top: .7rem; }
+  .public-description, .public-actions { margin-top: .9rem; }
+  .public-totals-inner { display: grid; gap: .55rem; padding-block: .9rem 1.15rem; }
+  .public-totals dl > div:first-child { padding-left: 0; border: 0; }
+  .public-totals dt { font-size: .8rem; }
+  .public-totals dd { gap: .3rem; }
+  .public-totals dd svg { width: 16px; }
+  .atlas-report-preview-header { padding: .8rem .85rem .4rem; }
+  .atlas-report-preview-status { padding: 0 .75rem .75rem; }
+  .atlas-report-stage { gap: .2rem; font-size: .8rem; }
+}
+@media (max-width: 370px) {
+  .public-navigation { flex-wrap: wrap; padding-block: .5rem; }
+}

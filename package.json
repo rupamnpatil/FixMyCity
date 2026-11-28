@@ -1,0 +1,15 @@
+{
+  "name": "fixmycity-civic-platform",
+  "version": "1.0.0",
+  "private": true,
+  "description": "FixMyCity - Location-Based Civic Maintenance Platform",
+  "workspaces": [
+    "mobile",
+    "backend",
+    "admin"
+  ],
+  "scripts": {
+    "start": "start-all.bat",
+    "stop": "stop-all.bat"
+  }
+}

@@ -1,87 +1,100 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
+import { motion, useReducedMotion } from 'framer-motion';
+import { LayoutDashboard, Megaphone, Trophy, BarChart3, LogOut, ShieldCheck, Clock, Menu, X, Waypoints } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useLanguage } from '../context/LanguageContext';
+import useSocket from '../hooks/useSocket';
+import NotificationBell from './NotificationBell';
 
 const NAV = [
-  { to: '/', label: 'Dashboard', end: true },
-  { to: '/announcements', label: 'Announcements' },
-  { to: '/leaderboard', label: 'Leaderboard' },
-  { to: '/analytics', label: 'Analytics' },
+  { to: '/admin', label: 'operations', icon: LayoutDashboard, end: true },
+  { to: '/admin/analytics', label: 'analytics', icon: BarChart3 },
+  { to: '/admin/announcements', label: 'alerts', icon: Megaphone },
+  { to: '/admin/leaderboard', label: 'rankings', icon: Trophy },
+  { to: '/admin/super', label: 'superAdmin', icon: ShieldCheck, superOnly: true },
 ];
 
 export default function AdminLayout() {
   const { user, logout } = useAuth();
+  const { t, lang, setLanguage, languages } = useLanguage();
   const navigate = useNavigate();
+  const reduced = useReducedMotion();
+  const [time, setTime] = useState('');
+  const [connected, setConnected] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const isWardOfficer = Boolean(user?.authorityId);
+  const scope = isWardOfficer ? user.authorityId?.name || 'Assigned ward' : 'Citywide access';
+  const visibleNav = NAV.filter((item) => !item.superOnly || (user?.role === 'admin' && !isWardOfficer));
 
-  const handleLogout = () => {
-    logout();
-    navigate('/login');
-  };
+  useSocket(null, null, null, null, null, setConnected);
+  useEffect(() => {
+    const formatter = new Intl.DateTimeFormat('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit', timeZone: 'Asia/Kolkata' });
+    const update = () => setTime(formatter.format(new Date()));
+    update();
+    const timer = setInterval(update, 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const links = (placement) => visibleNav.map(({ to, label, icon: Icon, end }) => (
+    <NavLink key={to} to={to} end={end} onClick={() => setMenuOpen(false)}
+      className="civic-nav-item flex min-h-11 shrink-0 items-center gap-2.5 rounded-xl px-3 text-sm font-semibold">
+      {({ isActive }) => <>
+        {isActive && <motion.span className="civic-nav-highlight" aria-hidden="true" layoutId={reduced ? undefined : `staff-nav-${placement}`} transition={{ duration: .18 }} />}
+        <Icon size={17} aria-hidden="true" />
+        <span>{t(`nav.${label}`)}</span>
+      </>}
+    </NavLink>
+  ));
 
   return (
-    <div className="h-screen flex flex-col bg-slate-50 overflow-hidden">
-      <header className="bg-white border-b border-slate-200">
-        <div className="flex items-center justify-between px-6 py-4">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-lg bg-slate-900 flex items-center justify-center">
-              <span className="text-teal-400 font-black text-sm tracking-tighter">
-                RC
-              </span>
-            </div>
-            <div>
-              <h1 className="text-base font-extrabold text-slate-900 tracking-tight leading-none">
-                Reality Check
-              </h1>
-              <p className="text-[10px] uppercase tracking-widest font-bold text-slate-400 mt-1">
-                Admin Portal
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-3">
-            <div className="text-right hidden md:block">
-              <p className="text-xs font-bold text-slate-900">{user?.name}</p>
-              <p className="text-[10px] uppercase tracking-widest font-semibold text-slate-400">
-                {user?.role}
-              </p>
-            </div>
-            <div className="w-9 h-9 rounded-full bg-slate-900 flex items-center justify-center">
-              <span className="text-white text-xs font-bold">
-                {user?.name?.[0]?.toUpperCase()}
-              </span>
-            </div>
-            <button
-              onClick={handleLogout}
-              className="text-xs font-bold text-slate-500 hover:text-slate-900 uppercase tracking-widest px-3 py-2 rounded-md hover:bg-slate-100 transition"
-            >
-              Sign Out
-            </button>
+    <div className="atlas-workspace atlas-command civic-workspace h-dvh overflow-hidden">
+      <aside className="atlas-command-rail min-h-0 flex-col gap-6 px-3 py-4">
+        <NavLink to="/admin" className="civic-brand px-1">
+          <span className="atlas-brand-mark"><Waypoints size={19} aria-hidden="true" /></span>
+          <span>FixMyCity<span className="atlas-muted block text-xs font-medium tracking-normal">Municipal workspace</span></span>
+        </NavLink>
+        <nav aria-label="Staff workspace" className="min-h-0 space-y-1 overflow-y-auto">{links('desktop')}</nav>
+        <div className="atlas-rail-context mt-auto min-w-0 rounded-xl p-2.5" title={scope}>
+          <span className="atlas-avatar text-sm font-bold" aria-hidden="true">{user?.name?.[0]?.toUpperCase() || 'A'}</span>
+          <div className="min-w-0">
+            <p className="truncate text-sm font-bold" title={user?.name}>{user?.name || 'Officer'}</p>
+            <p className="atlas-muted truncate text-xs">{scope}</p>
           </div>
         </div>
-
-        <nav className="flex gap-1 px-6">
-          {NAV.map((item) => (
-            <NavLink
-              key={item.to}
-              to={item.to}
-              end={item.end}
-              className={({ isActive }) =>
-                `px-4 py-3 text-xs font-bold uppercase tracking-wider transition border-b-2 ${
-                  isActive
-                    ? 'border-teal-500 text-slate-900'
-                    : 'border-transparent text-slate-400 hover:text-slate-700'
-                }`
-              }
-            >
-              {item.label}
-            </NavLink>
-          ))}
-        </nav>
+      </aside>
+      <header className="atlas-command-header civic-toolbar relative z-40 flex min-h-16 shrink-0 items-center justify-between gap-2 px-3 sm:px-5">
+        <div className="flex min-w-0 items-center gap-2 sm:gap-3">
+          <button type="button" aria-label="Toggle navigation" aria-expanded={menuOpen} aria-controls="staff-mobile-nav" onClick={() => setMenuOpen((open) => !open)}
+            className="civic-icon-button civic-staff-menu-toggle md:hidden">
+            {menuOpen ? <X size={18} /> : <Menu size={18} />}
+          </button>
+          <NavLink to="/admin" className="civic-brand min-w-0 md:hidden">
+            <span className="atlas-brand-mark hidden min-[370px]:grid"><Waypoints size={17} aria-hidden="true" /></span>
+            <span className="block truncate">FixMyCity</span>
+          </NavLink>
+          <span className="atlas-muted hidden min-w-0 truncate text-sm font-semibold md:inline">{scope}</span>
+        </div>
+        <div className="flex shrink-0 items-center gap-2 sm:gap-3">
+          <div className={`hidden items-center gap-2 rounded-full px-3 py-1.5 text-sm font-semibold sm:inline-flex ${connected ? 'bg-emerald-50 text-emerald-800' : 'bg-slate-100 text-slate-600'}`}>
+            <span className={`size-2 rounded-full ${connected ? 'bg-emerald-600' : 'bg-slate-400'}`} aria-hidden="true" />
+            <span>{connected ? 'Live dispatch' : 'Reconnecting'}</span>
+          </div>
+          <div className="hidden items-center gap-1.5 whitespace-nowrap font-mono text-xs font-semibold text-slate-600 lg:flex"><Clock size={14} aria-hidden="true" />{time} IST</div>
+          <select aria-label="Workspace language" value={lang} onChange={(event) => setLanguage(event.target.value)} className="h-10 px-1 text-sm font-semibold sm:px-2">
+            {languages.map(({ code, short }) => <option key={code} value={code}>{short}</option>)}
+          </select>
+          <NotificationBell lightTheme />
+          <button type="button" aria-label={t('nav.signOut')} title={t('nav.signOut')} className="civic-icon-button"
+            onClick={() => { logout(); navigate('/login/staff'); }}><LogOut size={17} /></button>
+        </div>
       </header>
-
-      <main className="flex-1 min-h-0">
-        <Outlet />
-      </main>
+      <nav id="staff-mobile-nav" aria-label="Staff workspace" hidden={!menuOpen}
+        className="atlas-command-mobile max-h-[38dvh] shrink-0 overflow-y-auto border-b border-[#dce4f2] bg-white p-2 md:hidden">
+        <p className="px-3 py-1 text-sm text-slate-600">{scope}</p>
+        {links('mobile')}
+      </nav>
+      <main className="atlas-command-main min-h-0 overflow-hidden"><Outlet /></main>
     </div>
   );
 }

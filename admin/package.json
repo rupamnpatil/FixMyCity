@@ -5,17 +5,24 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "dev:demo": "vite --mode demo",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc --noEmit && vite build",
+    "build:demo": "tsc --noEmit && vite build --mode demo",
+    "test:e2e": "node --test tests/demo.e2e.mjs",
     "lint": "oxlint",
     "preview": "vite preview"
   },
   "dependencies": {
     "axios": "^1.20.0",
+    "framer-motion": "^14.14.0",
     "leaflet": "^1.9.4",
+    "lucide-react": "^1.80.0",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
     "react-leaflet": "^5.0.0",
     "react-router-dom": "^7.18.4",
+    "recharts": "^3.11.1",
     "socket.io-client": "^4.8.3"
   },
   "devDependencies": {
@@ -24,7 +31,9 @@
     "@types/react-dom": "^19.2.7",
     "@vitejs/plugin-react": "^6.1.1",
     "oxlint": "^1.81.0",
+    "playwright-core": "^1.65.1",
     "tailwindcss": "^4.3.3",
+    "typescript": "~5.9.3",
     "vite": "^8.3.0"
   }
 }

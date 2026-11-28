@@ -1,142 +1,173 @@
 import React, { useEffect, useState } from 'react';
+import { Trophy, Award, Phone, CheckCircle2 } from 'lucide-react';
 import client from '../api/client';
+import SkeletonList from '../components/SkeletonList';
+import { motion, useReducedMotion } from 'framer-motion';
 
 const BADGE_LABELS = {
   first_reporter: 'First Reporter',
-  reporter: 'Reporter',
+  reporter: 'Active Reporter',
   civic_hero: 'Civic Hero',
   community_voice: 'Community Voice',
   trending: 'Trending',
-  verified: 'Verified',
+  verified: 'Verified Citizen',
 };
 
-// Ranks are 0-based: 0 = 1st place, 1 = 2nd, 2 = 3rd
-const PODIUM_ORDER = [1, 0, 2]; // render order: 2nd place on left, 1st in middle, 3rd on right
+const PODIUM_ORDER = [1, 0, 2];
 const RANK_HEIGHTS = ['h-40', 'h-32', 'h-24'];
-const RANK_MEDALS = ['🥇', '🥈', '🥉'];
-const RANK_COLORS = [
-  'from-amber-400 to-yellow-500',
-  'from-slate-300 to-slate-400',
-  'from-orange-400 to-orange-500',
+const RANK_ACCENTS = [
+  'bg-amber-500 border-amber-400',
+  'bg-slate-500 border-slate-400',
+  'bg-amber-700 border-amber-600',
 ];
 
 export default function LeaderboardPage() {
   const [leaders, setLeaders] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(false);
+  const reduced = useReducedMotion();
 
-  useEffect(() => {
-    (async () => {
+  const load = async () => {
+      setError(false);
       try {
         const res = await client.get('/users/leaderboard');
         setLeaders(res.data.leaderboard || []);
-      } catch (err) {
-        console.log(err.message);
+      } catch {
+        setError(true);
       } finally {
         setLoading(false);
       }
-    })();
-  }, []);
+  };
+  useEffect(() => { void load(); }, []);
 
   return (
-    <div className="h-full overflow-y-auto p-6">
-      <div className="max-w-3xl mx-auto">
-        <p className="text-[10px] font-extrabold text-teal-600 uppercase tracking-widest mb-1">
-          Community
-        </p>
-        <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">
-          Top Citizens
-        </h1>
-        <p className="text-sm text-slate-500 mt-1 mb-8">
-          Ranked by civic points earned from reports, upvotes, and resolutions.
-        </p>
-
+    <div className="h-full overflow-y-auto p-4 sm:p-6">
+      <div className="max-w-4xl mx-auto space-y-6">
+        <h1 className="civic-page-heading">Citizen rankings</h1>
         {loading ? (
-          <p className="text-sm text-slate-400">Loading…</p>
+          <SkeletonList count={5} heightClass="h-16" />
+        ) : error ? (
+          <p role="alert" className="rounded-xl bg-red-50 p-4 text-red-800">Rankings could not load. <button type="button" className="font-bold underline" onClick={load}>Try again</button></p>
         ) : leaders.length === 0 ? (
           <div className="bg-white rounded-xl border border-dashed border-slate-300 p-12 text-center">
-            <p className="text-sm text-slate-400">No citizens yet.</p>
+            <Trophy className="w-8 h-8 text-slate-300 mx-auto mb-2" />
+            <p className="text-xs font-bold text-slate-700">No ranked citizens yet</p>
           </div>
         ) : (
           <>
-            {/* Podium */}
+            {/* Top 3 Podium */}
             {leaders.length >= 3 && (
-              <div className="grid grid-cols-3 gap-4 mb-8 items-end">
+              <div className="grid grid-cols-3 gap-4 pt-4 items-end">
                 {PODIUM_ORDER.map((rank) => {
                   const u = leaders[rank];
                   if (!u) return <div key={rank} />;
+                  const isFirst = rank === 0;
                   return (
-                    <div key={u._id} className="text-center">
-                      <div className="mb-3">
-                        <div className="w-14 h-14 rounded-full bg-white border-2 border-slate-200 mx-auto flex items-center justify-center text-lg font-extrabold text-slate-900 shadow-sm">
+                    <motion.div key={u._id} initial={reduced ? false : { opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}
+                      transition={{ duration: reduced ? 0 : 0.19, delay: reduced ? 0 : rank * 0.07 }}
+                      className="min-w-0 text-center flex flex-col items-center">
+                      <div className="mb-3 flex flex-col items-center">
+                        <div
+                          className={`w-14 h-14 rounded-2xl flex items-center justify-center text-lg font-black border-2 ${
+                            isFirst
+                              ? 'bg-[#0B1F3A] text-amber-300 border-amber-400 ring-4 ring-amber-400/20'
+                              : 'bg-white text-[#0B1F3A] border-slate-200'
+                          }`}
+                        >
                           {(u.name?.[0] || 'U').toUpperCase()}
                         </div>
-                        <p className="font-bold text-slate-900 mt-2 text-sm truncate px-2">
+                        <p className="max-w-full font-bold text-[#0B1F3A] mt-2 text-sm break-words">
                           {u.name}
                         </p>
-                        <p className="text-[10px] text-teal-600 font-extrabold uppercase tracking-widest mt-0.5">
+                        <p className="text-[11px] font-extrabold text-[#0F766E] tabular-nums mt-0.5">
                           {u.points} pts
                         </p>
                       </div>
                       <div
-                        className={`bg-gradient-to-br ${RANK_COLORS[rank]} ${RANK_HEIGHTS[rank]} rounded-t-xl flex items-start justify-center pt-2 shadow-md`}
+                        className={`w-full ${RANK_ACCENTS[rank]} ${RANK_HEIGHTS[rank]} rounded-t-xl border-t-2 flex flex-col items-center justify-start pt-3 text-white shadow-sm`}
                       >
-                        <span className="text-2xl">{RANK_MEDALS[rank]}</span>
+                        <Award className="w-5 h-5 mb-1" />
+                        <span className="text-[10px] font-extrabold uppercase tracking-widest">
+                          Rank #{rank + 1}
+                        </span>
                       </div>
-                    </div>
+                    </motion.div>
                   );
                 })}
               </div>
             )}
 
-            {/* Full list */}
-            <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
-              {leaders.map((u, idx) => (
-                <div
-                  key={u._id}
-                  className={`flex items-center gap-4 px-5 py-4 ${
-                    idx !== leaders.length - 1 ? 'border-b border-slate-100' : ''
-                  }`}
-                >
-                  <span className="w-8 text-center text-sm font-extrabold text-slate-400 tracking-wider">
-                    {String(idx + 1).padStart(2, '0')}
-                  </span>
-                  <div className="w-10 h-10 rounded-full bg-slate-100 flex items-center justify-center font-extrabold text-slate-900 text-sm">
-                    {(u.name?.[0] || 'U').toUpperCase()}
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <p className="font-bold text-slate-900 text-sm truncate">{u.name}</p>
-                    {u.badges?.length > 0 && (
-                      <div className="flex gap-1 mt-1 flex-wrap">
-                        {u.badges.slice(0, 3).map((b) => (
-                          <span
-                            key={b}
-                            className="text-[9px] bg-teal-50 text-teal-700 px-2 py-0.5 rounded font-extrabold uppercase tracking-wider"
-                          >
-                            {BADGE_LABELS[b] || b}
-                          </span>
-                        ))}
-                        {u.badges.length > 3 && (
-                          <span className="text-[9px] text-slate-400 font-bold uppercase tracking-wider">
-                            +{u.badges.length - 3}
-                          </span>
+            {/* Complete Standings List */}
+            <div className="bg-white rounded-xl border border-slate-200 overflow-hidden shadow-xs">
+              <div className="px-5 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between text-[10px] font-extrabold text-slate-500 uppercase tracking-wider">
+                <div className="flex items-center gap-4">
+                  <span className="w-8 text-center">Rank</span>
+                  <span>Citizen Details</span>
+                </div>
+                <span>Civic Karma</span>
+              </div>
+
+              {leaders.map((u, idx) => {
+                const verified = Boolean(u.isEmailVerified || u.isPhoneVerified);
+                return (
+                  <div
+                    key={u._id}
+                    className={`flex items-center justify-between gap-4 px-5 py-3.5 hover:bg-slate-50 ${
+                      idx !== leaders.length - 1 ? 'border-b border-slate-100' : ''
+                    }`}
+                  >
+                    <div className="flex items-center gap-4 min-w-0">
+                      <span className="w-8 text-center font-mono font-bold text-xs text-slate-400 tabular-nums">
+                        #{String(idx + 1).padStart(2, '0')}
+                      </span>
+                      <div className="w-9 h-9 rounded-lg bg-[#0B1F3A] text-amber-300 flex items-center justify-center font-black text-xs shrink-0">
+                        {(u.name?.[0] || 'U').toUpperCase()}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <p className="font-bold text-[#0B1F3A] text-xs truncate">{u.name}</p>
+                          {verified && (
+                            <span className="inline-flex items-center gap-0.5 text-[9px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 px-1.5 py-0.5 rounded-full">
+                              <CheckCircle2 className="w-2.5 h-2.5" /> Verified
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2 mt-0.5 text-[11px] text-slate-500">
+                          {u.email && <span className="font-mono">{u.email}</span>}
+                          {u.phone && (
+                            <a
+                              href={`tel:${u.phone}`}
+                              className="inline-flex items-center gap-1 text-[#0F766E] hover:underline font-semibold"
+                            >
+                              <Phone className="w-3 h-3" /> {u.phone}
+                            </a>
+                          )}
+                        </div>
+                        {u.badges?.length > 0 && (
+                          <div className="flex gap-1 mt-1.5 flex-wrap">
+                            {u.badges.slice(0, 3).map((b) => (
+                              <span
+                                key={b}
+                                className="text-[9px] bg-slate-100 text-slate-700 border border-slate-200 px-1.5 py-0.5 rounded font-bold uppercase"
+                              >
+                                {BADGE_LABELS[b] || b}
+                              </span>
+                            ))}
+                          </div>
                         )}
                       </div>
-                    )}
+                    </div>
+
+                    <div className="text-right shrink-0">
+                      <p className="text-lg font-black text-[#0B1F3A] tabular-nums">{u.points}</p>
+                      <p className="text-[10px] font-bold text-[#0F766E] uppercase">Points</p>
+                    </div>
                   </div>
-                  <div className="text-right">
-                    <p className="text-xl font-extrabold text-slate-900 tracking-tight">
-                      {u.points}
-                    </p>
-                    <p className="text-[9px] text-slate-400 font-bold uppercase tracking-widest">
-                      points
-                    </p>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </>
         )}
-        <div className="h-10" />
       </div>
     </div>
   );
