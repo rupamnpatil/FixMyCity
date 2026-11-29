@@ -5,8 +5,9 @@ const reportSchema = new mongoose.Schema(
     reporterId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'User',
-      required: true,
+      default: null,
     },
+    isReporterDeleted: { type: Boolean, default: false },
     category: {
       type: String,
       required: true,
@@ -25,9 +26,24 @@ const reportSchema = new mongoose.Schema(
     },
     description: { type: String, required: true, maxlength: 500 },
     photoUrl: { type: String, required: true },
+    resolvedPhotoUrl: { type: String, default: '' },
+    resolvedAt: { type: Date, default: null },
     location: {
       type: { type: String, enum: ['Point'], default: 'Point' },
-      coordinates: { type: [Number], required: true },
+      coordinates: {
+        type: [Number],
+        required: true,
+        validate: {
+          validator: (coords) =>
+            Array.isArray(coords) &&
+            coords.length === 2 &&
+            coords[0] >= -180 &&
+            coords[0] <= 180 &&
+            coords[1] >= -90 &&
+            coords[1] <= 90,
+          message: 'Coordinates must be valid [longitude (-180 to 180), latitude (-90 to 90)]',
+        },
+      },
     },
     address: { type: String, default: '' },
     status: {
@@ -42,6 +58,24 @@ const reportSchema = new mongoose.Schema(
     },
     priority: { type: String, enum: ['low', 'medium', 'high'], default: 'medium' },
     upvotes: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
+    upvoteCount: { type: Number, default: 0, min: 0 },
+    pointsAwardedOnCreate: { type: Boolean, default: false },
+    resolvedPointsAwarded: { type: Boolean, default: false },
+    corroborations: [
+      {
+        userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+        description: { type: String, maxlength: 500 },
+        photoUrl: { type: String, default: '' },
+        createdAt: { type: Date, default: Date.now },
+      },
+    ],
+    flags: [
+      {
+        userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+        reason: { type: String, default: 'Inappropriate or spam content', maxlength: 200 },
+        createdAt: { type: Date, default: Date.now },
+      },
+    ],
     statusHistory: [
       {
         status: String,
@@ -57,5 +91,10 @@ const reportSchema = new mongoose.Schema(
 
 reportSchema.index({ location: '2dsphere' });
 reportSchema.index({ status: 1, createdAt: -1 });
+reportSchema.index({ authorityId: 1, createdAt: -1 });
+reportSchema.index({ reporterId: 1, createdAt: -1 });
+reportSchema.index({ upvoteCount: -1, createdAt: -1 });
+reportSchema.index({ upvotes: 1 });
+reportSchema.index({ 'flags.userId': 1 });
 
 module.exports = mongoose.model('Report', reportSchema);

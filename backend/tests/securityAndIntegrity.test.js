@@ -1,0 +1,528 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const jwt = require('jsonwebtoken');
+const bcrypt = require('bcryptjs');
+
+process.env.JWT_SECRET = process.env.JWT_SECRET || 'test-secret-for-unit-suite';
+process.env.NODE_ENV = 'test';
+
+const upload = require('../src/middleware/upload');
+const errorHandler = require('../src/middleware/errorHandler');
+const { uploadToCloudinary } = require('../src/config/cloudinary');
+const {
+  computePolygonArea,
+  findAuthorityForLocation,
+  findDuplicateReport,
+  resolveAuthorityForLocation,
+} = require('../src/services/routingService');
+const Authority = require('../src/models/Authority');
+const User = require('../src/models/User');
+const Report = require('../src/models/Report');
+const { protect } = require('../src/middleware/auth');
+const authController = require('../src/controllers/authController');
+const { deleteAuthority } = require('../src/controllers/authorityController');
+const userController = require('../src/controllers/userController');
+const reportController = require('../src/controllers/reportController');
+const notificationController = require('../src/controllers/notificationController');
+const { notifyOfficersNewReport } = require('../src/services/notificationService');
+const Notification = require('../src/models/Notification');
+
+const makeRes = () => {
+  const res = {
+    statusCode: 200,
+    body: null,
+    status(code) {
+      this.statusCode = code;
+      return this;
+    },
+    json(payload) {
+      this.body = payload;
+      return this;
+    },
+  };
+  return res;
+};
+
+test('GIS analytics uses aggregation expressions for overdue and open reports', async (t) => {
+  const wardId = '64d000000000000000000001';
+  const aggregate = t.mock.method(Report, 'aggregate', async () => []);
+  t.mock.method(Authority, 'find', () => ({ select: () => ({ lean: async () => [] }) }));
+
+  const res = makeRes();
+  await reportController.getReportAnalytics({ user: { authorityId: wardId } }, res);
+
+  const [match, aggregation] = aggregate.mock.calls[0].arguments[0];
+  assert.equal(String(match.$match.authorityId), wardId);
+  const { overview, byWard } = aggregation.$facet;
+  const openStatus = { $not: [{ $in: ['$status', ['resolved', 'rejected']] }] };
+  assert.deepEqual(overview[0].$group.overdueCount.$sum.$cond[0].$and[0], openStatus);
+  assert.deepEqual(byWard[0].$group.open.$sum.$cond[0], openStatus);
+  assert.equal(res.body.analytics.totalReports, 0);
+});
+
+test('seed.js aborts safely when NODE_ENV=production or confirmation flag is missing', () => {
+  const seedPath = path.resolve(__dirname, '../src/utils/seed.js');
+
+  const noConfirm = spawnSync(process.execPath, [seedPath], {
+    env: { ...process.env, NODE_ENV: 'development', ALLOW_SEED: 'false' },
+    encoding: 'utf8',
+  });
+  assert.notEqual(noConfirm.status, 0);
+  assert.match(noConfirm.stderr, /Seed aborted/i);
+
+  const prodAttempt = spawnSync(process.execPath, [seedPath, '--confirm'], {
+    env: { ...process.env, NODE_ENV: 'production', ALLOW_SEED: 'true' },
+    encoding: 'utf8',
+  });
+  assert.notEqual(prodAttempt.status, 0);
+  assert.match(prodAttempt.stderr, /Refusing to run seed script/i);
+});
+
+test('upload.validateImageBuffer verifies real image signatures and rejects spoofed buffers', () => {
+  assert.equal(upload.validateImageBuffer(Buffer.from('<script>alert(1)</script>')), false);
+  assert.equal(upload.validateImageBuffer(Buffer.from([0x00, 0x01, 0x02])), false);
+
+  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 1, 2, 3, 4, 5, 6, 7]);
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
+  const webp = Buffer.from('RIFF1234WEBPxxxx', 'ascii');
+  assert.equal(upload.validateImageBuffer(jpeg), true);
+  assert.equal(upload.validateImageBuffer(png), true);
+  assert.equal(upload.validateImageBuffer(webp), true);
+});
+
+test('errorHandler maps file limit to 413, CORS to 403, and masks 500 details in production', () => {
+  const resSize = makeRes();
+  errorHandler({ code: 'LIMIT_FILE_SIZE', message: 'File too large' }, {}, resSize, () => {});
+  assert.equal(resSize.statusCode, 413);
+
+  const resCors = makeRes();
+  errorHandler(new Error('Origin not allowed by CORS'), {}, resCors, () => {});
+  assert.equal(resCors.statusCode, 403);
+
+  const prevEnv = process.env.NODE_ENV;
+  process.env.NODE_ENV = 'production';
+  const res500 = makeRes();
+  errorHandler(new Error('mongodb://secret:pass@host crashed'), {}, res500, () => {});
+  process.env.NODE_ENV = prevEnv;
+  assert.equal(res500.statusCode, 500);
+  assert.equal(res500.body.message, 'Internal server error.');
+});
+
+test('uploadToCloudinary fails with 503 when unconfigured instead of saving base64', async () => {
+  const prevCloud = process.env.CLOUDINARY_CLOUD_NAME;
+  delete process.env.CLOUDINARY_CLOUD_NAME;
+  await assert.rejects(
+    () => uploadToCloudinary(Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0, 0, 0, 0, 0, 0, 0])),
+    (err) => err.statusCode === 503
+  );
+  if (prevCloud !== undefined) process.env.CLOUDINARY_CLOUD_NAME = prevCloud;
+});
+
+test('OTP hashing uses SHA-256 digest and timing-safe check', () => {
+  const otp = '482913';
+  const digest = authController.hashOtp(otp);
+  assert.notEqual(digest, otp);
+  assert.equal(digest.length, 64);
+  assert.equal(authController.verifyHashedOtp(digest, otp), true);
+  assert.equal(authController.verifyHashedOtp(digest, '000000'), false);
+});
+
+test('JWT signing embeds tokenVersion and protect middleware rejects invalidated versions', async () => {
+  const userObj = { _id: '507f1f77bcf86cd799439011', role: 'citizen', tokenVersion: 2 };
+  const token = authController.signToken(userObj);
+  const decoded = jwt.verify(token, process.env.JWT_SECRET);
+  assert.equal(decoded.tv, 2);
+
+  const origFindById = User.findById;
+  User.findById = () => ({
+    select() {
+      return this;
+    },
+    populate: async () => ({
+      _id: userObj._id,
+      role: 'citizen',
+      tokenVersion: 3, // password changed / logged out elsewhere
+      isSuspended: false,
+    }),
+  });
+
+  const req = { headers: { authorization: `Bearer ${token}` } };
+  const res = makeRes();
+  let nextCalled = false;
+  await protect(req, res, () => {
+    nextCalled = true;
+  });
+
+  User.findById = origFindById;
+  assert.equal(nextCalled, false);
+  assert.equal(res.statusCode, 401);
+});
+
+test('staff session tokens expire after eight hours and authentication requires an expiration', async () => {
+  const userId = '507f1f77bcf86cd799439011';
+  const staffToken = jwt.decode(authController.signToken({ _id: userId, role: 'admin' }));
+  assert.equal(staffToken.exp - staffToken.iat, 8 * 60 * 60);
+  const res = makeRes();
+  const tokenWithoutExpiry = jwt.sign({ id: userId }, process.env.JWT_SECRET);
+  await protect({ headers: { authorization: `Bearer ${tokenWithoutExpiry}` } }, res, () => {
+    assert.fail('A session without expiration was authorized');
+  });
+  assert.equal(res.statusCode, 401);
+});
+
+test('password reset changes the password once and revokes sessions in the same write', async (t) => {
+  const otp = '482913';
+  const newPassword = 'example-new-password';
+  const snapshot = {
+    _id: '507f1f77bcf86cd799439011',
+    resetPasswordOtp: authController.hashOtp(otp),
+    resetPasswordExpires: new Date(Date.now() + 60000),
+  };
+  let activeDigest = snapshot.resetPasswordOtp;
+  let change;
+  t.mock.method(User, 'findOne', () => ({ select: async () => ({ ...snapshot }) }));
+  t.mock.method(User, 'updateOne', async (filter, update) => {
+    assert.equal(filter.resetPasswordOtp, snapshot.resetPasswordOtp);
+    assert.equal(filter.resetPasswordExpires.$eq, snapshot.resetPasswordExpires);
+    if (activeDigest !== filter.resetPasswordOtp) return { modifiedCount: 0 };
+    activeDigest = update.$set.resetPasswordOtp;
+    change = update;
+    return { modifiedCount: 1 };
+  });
+
+  const req = { body: { email: 'reset-test@example.com', otp, newPassword } };
+  const responses = [makeRes(), makeRes()];
+  await Promise.all(responses.map((res) => authController.resetPassword(req, res)));
+  assert.deepEqual(responses.map(({ statusCode }) => statusCode).sort(), [200, 400]);
+  assert.equal(activeDigest, null);
+  assert.equal(change.$inc.tokenVersion, 1);
+  assert.equal(await bcrypt.compare(newPassword, change.$set.password), true);
+});
+
+test('rankings select no email or phone fields even for ward officers', async (t) => {
+  const select = t.mock.fn(async () => []);
+  t.mock.method(User, 'find', () => ({ sort: () => ({ limit: () => ({ select }) }) }));
+  const res = makeRes();
+  await userController.getLeaderboard({ user: { role: 'admin', authorityId: 'ward-a' } }, res);
+  assert.deepEqual(res.body.leaderboard, []);
+  assert.deepEqual(select.mock.calls[0].arguments[0].split(' '), ['name', 'isPhoneVerified', 'isEmailVerified', 'points', 'badges']);
+});
+
+test('ticket details keep citizen contact fields scoped to the assigned ward staff', async (t) => {
+  const report = {
+    _id: 'ticket-a',
+    authorityId: { _id: 'ward-a' },
+    reporterId: { _id: 'resident-a', name: 'Resident', email: 'resident@example.com', phone: '5550100', fcmToken: 'sample-private-token' },
+  };
+  t.mock.method(Report, 'findById', () => ({ populate() { return this; }, then(resolve) { resolve(report); } }));
+  const citizen = makeRes();
+  await reportController.getReportById({ params: { id: report._id }, user: { _id: 'resident-b', role: 'citizen' } }, citizen);
+  assert.equal(citizen.statusCode, 200);
+  assert.equal(citizen.body.report.reporterId.name, 'Resident');
+  for (const field of ['email', 'phone', 'fcmToken']) assert.equal(field in citizen.body.report.reporterId, false);
+
+  const otherWard = makeRes();
+  await reportController.getReportById({ params: { id: report._id }, user: { role: 'admin', authorityId: { _id: 'ward-b' } } }, otherWard);
+  assert.equal(otherWard.statusCode, 403);
+  assert.equal('report' in otherWard.body, false);
+
+  const assignedWard = makeRes();
+  await reportController.getReportById({ params: { id: report._id }, user: { role: 'admin', authorityId: { _id: 'ward-a' } } }, assignedWard);
+  assert.equal(assignedWard.statusCode, 200);
+  assert.equal(assignedWard.body.report.reporterId.email, 'resident@example.com');
+});
+
+test('escapeRegex neutralizes ReDoS / invalid regex metacharacters', () => {
+  const evil = 'admin([.*+?^${}()|[]\\';
+  const escaped = userController.escapeRegex(evil);
+  assert.doesNotThrow(() => new RegExp(escaped, 'i'));
+});
+
+test('a ward with assigned users cannot be deleted', async (t) => {
+  const id = '507f1f77bcf86cd799439011';
+  t.mock.method(User, 'exists', async (filter) => {
+    assert.deepEqual(filter, { authorityId: id });
+    return { _id: id };
+  });
+  const remove = t.mock.method(Authority, 'findByIdAndDelete', async () => null);
+  const res = makeRes();
+
+  await deleteAuthority({ params: { id } }, res);
+
+  assert.equal(res.statusCode, 409);
+  assert.equal(remove.mock.callCount(), 0);
+});
+
+test('an officer with a missing ward cannot access protected routes', async (t) => {
+  const id = '507f1f77bcf86cd799439011';
+  const token = authController.signToken({ _id: id });
+  t.mock.method(User, 'findById', () => ({
+    select() { return this; },
+    populate: async () => ({
+      role: 'admin',
+      authorityId: null,
+      populated: (field) => field === 'authorityId' ? id : undefined,
+    }),
+  }));
+  const res = makeRes();
+
+  await protect({ headers: { authorization: `Bearer ${token}` } }, res, () => {
+    assert.fail('The invalid ward session was allowed');
+  });
+
+  assert.equal(res.statusCode, 403);
+});
+
+test('routingService prefers matching department and smaller zone area when polygons overlap', async () => {
+  const smallSquare = [[[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]]];
+  const hugeSquare = [[[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]]];
+  assert.equal(computePolygonArea(smallSquare), 1);
+  assert.equal(computePolygonArea(hugeSquare), 100);
+
+  const origFind = Authority.find;
+  Authority.find = () => ({
+    lean: async () => [
+      { _id: 'z-big-water', name: 'Huge Water', department: 'Water', boundary: { coordinates: hugeSquare } },
+      { _id: 'z-big-roads', name: 'Big Roads', department: 'Roads', boundary: { coordinates: hugeSquare } },
+      { _id: 'z-small-roads', name: 'Small Roads', department: 'Roads', boundary: { coordinates: smallSquare } },
+    ],
+  });
+
+  const picked = await findAuthorityForLocation(0.5, 0.5, 'pothole');
+  Authority.find = origFind;
+  assert.equal(picked._id, 'z-small-roads');
+});
+
+test('routing uses General intake or manual review when the requested department has no coverage', async (t) => {
+  const water = { _id: 'water', department: 'Water' };
+  const general = { _id: 'general', department: 'General' };
+  let matches = [water, general];
+  t.mock.method(Authority, 'find', () => ({ lean: async () => matches }));
+
+  assert.deepEqual(await resolveAuthorityForLocation(0.5, 0.5, 'pothole'), {
+    authority: general, department: 'Roads', reason: 'general_fallback',
+  });
+  matches = [water];
+  assert.deepEqual(await resolveAuthorityForLocation(0.5, 0.5, 'pothole'), {
+    authority: null, department: 'Roads', reason: 'no_department',
+  });
+  matches = [];
+  assert.deepEqual(await resolveAuthorityForLocation(0.5, 0.5, 'pothole'), {
+    authority: null, department: 'Roads', reason: 'outside_coverage',
+  });
+});
+
+test('duplicate lookup stays in the selected queue, including the unassigned queue', async () => {
+  const reportModel = { findOne: async (query) => query };
+  for (const authorityId of ['ward-a-roads', null]) {
+    const query = await findDuplicateReport(reportModel, 73.8, 18.5, 'pothole', 50, authorityId);
+    assert.equal(query.authorityId, authorityId);
+    assert.equal(query.location.$near.$maxDistance, 50);
+  }
+});
+
+test('queue notifications reach every active officer and escalate an unstaffed queue', async (t) => {
+  const previousEnv = process.env.NODE_ENV;
+  process.env.NODE_ENV = 'production';
+  t.after(() => { process.env.NODE_ENV = previousEnv; });
+  const authority = { _id: 'roads', name: 'Ward A Roads' };
+  const report = { _id: 'ticket', category: 'pothole', description: 'Hole in the road' };
+  const officers = Array.from({ length: 30 }, (_, index) => ({ _id: `officer-${index}` }));
+  let staffed = true;
+  const emitted = [];
+  const io = { to: (room) => ({ emit: (event) => emitted.push([room, event]) }) };
+  t.mock.method(User, 'find', (query) => {
+    assert.equal(query.role, 'admin');
+    assert.deepEqual(query.isSuspended, { $ne: true });
+    if (query.authorityId !== null) assert.equal(query.authorityId, authority._id);
+    const recipients = query.authorityId === null ? [{ _id: 'citywide' }] : staffed ? officers : [];
+    return { select: () => ({ lean: async () => recipients }) };
+  });
+  const insert = t.mock.method(Notification, 'insertMany', async (rows) => rows);
+
+  await notifyOfficersNewReport({ io, report, authority });
+  assert.deepEqual(insert.mock.calls[0].arguments[0].map((row) => row.userId), officers.map((officer) => officer._id));
+  assert.equal(emitted.length, officers.length);
+  staffed = false;
+  await notifyOfficersNewReport({ io, report, authority });
+  assert.equal(insert.mock.calls[1].arguments[0][0].title, 'Unstaffed queue: Ward A Roads');
+  assert.deepEqual(emitted.at(-1), ['user:citywide', 'notification:new']);
+});
+
+test('sanitizeReportForPublic strips flags, raw upvotes IDs, and staff actor IDs', () => {
+  const sanitized = reportController.sanitizeReportForPublic(
+    {
+      _id: 'r1',
+      description: 'Broken pipe',
+      reporterId: {
+        _id: 'u1',
+        name: 'Aarav',
+        email: 'aarav@example.com',
+        phone: '9999999999',
+        isEmailVerified: true,
+      },
+      upvotes: ['u2', 'u3'],
+      upvoteCount: 0, // simulates default: 0 on legacy doc missing upvoteCount in DB
+      flags: [{ userId: 'u9', reason: 'spam' }],
+      corroborations: [{ _id: 'c1', userId: 'u4', description: 'Same issue', photoUrl: 'https://x/y.jpg' }],
+      statusHistory: [{ _id: 'h1', status: 'assigned', changedBy: 'staff1', actor: 'staff1', note: 'Assigned' }],
+    },
+    'u2'
+  );
+
+  assert.equal(sanitized.flags, undefined);
+  assert.equal(sanitized.upvotes, undefined);
+  assert.equal(sanitized.upvoteCount, 2);
+  assert.equal(sanitized.hasUpvoted, true);
+  assert.equal(sanitized.reporterId.email, undefined);
+  assert.equal(sanitized.reporterId.phone, undefined);
+  assert.equal(sanitized.statusHistory[0].changedBy, undefined);
+  assert.equal(sanitized.corroborations[0].userId, undefined);
+});
+
+test('createReport requires verified email or phone before accepting submissions', async () => {
+  const req = {
+    user: { _id: 'u1', isEmailVerified: false, isPhoneVerified: false },
+    body: { category: 'pothole', description: 'Test', lng: '72.8', lat: '19.1' },
+    file: { buffer: Buffer.from([0xff, 0xd8, 0xff]) },
+  };
+  const res = makeRes();
+  await reportController.createReport(req, res);
+  assert.equal(res.statusCode, 403);
+});
+
+test('upvoteReport prevents self-voting on own report', async () => {
+  const origFindById = Report.findById;
+  Report.findById = () => ({
+    select: async () => ({ _id: 'r1', reporterId: 'u1', authorityId: null }),
+  });
+
+  const req = { params: { id: 'r1' }, user: { _id: 'u1' } };
+  const res = makeRes();
+  await reportController.upvoteReport(req, res);
+  Report.findById = origFindById;
+
+  assert.equal(res.statusCode, 400);
+  assert.match(res.body.message, /cannot upvote your own/i);
+});
+
+test('updateStatus enforces resolution note and proof photo before resolving', async () => {
+  const origFindById = Report.findById;
+  Report.findById = async () => ({
+    _id: 'r1',
+    status: 'in_progress',
+    authorityId: null,
+    resolvedPhotoUrl: '',
+  });
+
+  const reqMissingNote = {
+    params: { id: 'r1' },
+    user: { _id: 'admin1', role: 'admin' },
+    body: { status: 'resolved', note: 'ok' },
+  };
+  const resMissingNote = makeRes();
+  await reportController.updateStatus(reqMissingNote, resMissingNote);
+  assert.equal(resMissingNote.statusCode, 400);
+
+  const reqMissingPhoto = {
+    params: { id: 'r1' },
+    user: { _id: 'admin1', role: 'admin' },
+    body: { status: 'resolved', note: 'Fixed asphalt cleanly' },
+  };
+  const resMissingPhoto = makeRes();
+  await reportController.updateStatus(reqMissingPhoto, resMissingPhoto);
+  Report.findById = origFindById;
+  assert.equal(resMissingPhoto.statusCode, 400);
+  assert.match(resMissingPhoto.body.message, /proof photo/i);
+});
+
+test('deleteMyAccount rejects deletion without current password confirmation', async () => {
+  const req = { user: { _id: 'u1', role: 'citizen' }, body: {} };
+  const res = makeRes();
+  await userController.deleteMyAccount(req, res);
+  assert.equal(res.statusCode, 400);
+  assert.match(res.body.message, /current password/i);
+});
+
+test('sendEmailOtp enforces 45-second per-account resend cooldown', async () => {
+  const origFindById = User.findById;
+  User.findById = () => ({
+    select: async () => ({
+      _id: 'u1',
+      email: 'citizen@example.com',
+      emailOtpLastSentAt: new Date(Date.now() - 10 * 1000), // 10s ago
+    }),
+  });
+
+  const req = { user: { _id: 'u1' }, body: {}, ip: '127.0.0.1' };
+  const res = makeRes();
+  await authController.sendEmailOtp(req, res);
+  User.findById = origFindById;
+
+  assert.equal(res.statusCode, 429);
+  assert.match(res.body.message, /wait 45 seconds/i);
+});
+
+test('unconfigured email verification reports an error and writes no code', async (t) => {
+  for (const key of ['RESEND_API_KEY', 'SMTP_PASS']) {
+    const original = process.env[key];
+    delete process.env[key];
+    t.after(() => { if (original !== undefined) process.env[key] = original; });
+  }
+  const save = t.mock.fn();
+  t.mock.method(User, 'findById', () => ({ select: async () => ({ email: 'resident@example.com', save }) }));
+  const res = makeRes();
+  await authController.sendEmailOtp({ user: { _id: 'u1' }, body: {} }, res);
+  assert.equal(res.statusCode, 503);
+  assert.equal(res.body.devOtp, undefined);
+  assert.equal(save.mock.callCount(), 0);
+});
+
+test('SMS reserves a cooldown and sends only to the saved number through the DLT template', async (t) => {
+  for (const [key, value] of Object.entries({
+    ENABLE_SMS_OTP: 'true',
+    FAST2SMS_API_KEY: 'fixture-key',
+    FAST2SMS_DLT_SENDER_ID: 'FIXMCT',
+    FAST2SMS_DLT_MESSAGE_ID: '12345',
+  })) {
+    const original = process.env[key];
+    process.env[key] = value;
+    t.after(() => { if (original === undefined) delete process.env[key]; else process.env[key] = original; });
+  }
+  t.mock.method(User, 'findById', () => ({
+    select: async () => ({ _id: 'u1', phone: '+91 98765 43210', isPhoneVerified: false }),
+  }));
+  const update = t.mock.method(User, 'updateOne', async () => ({ modifiedCount: 1 }));
+  const dispatch = t.mock.method(globalThis, 'fetch', async (_url, { body }) => {
+    const message = JSON.parse(body);
+    assert.equal(message.route, 'dlt');
+    assert.equal(message.sender_id, 'FIXMCT');
+    assert.equal(message.message, '12345');
+    assert.equal(message.numbers, '9876543210');
+    assert.match(message.variables_values, /^\d{6}$/);
+    return { ok: true, json: async () => ({ return: true }) };
+  });
+  const req = { user: { _id: 'u1' }, body: {} };
+  const rejected = makeRes();
+  await authController.sendOtp({ ...req, body: { phone: '9876543211' } }, rejected);
+  assert.equal(rejected.statusCode, 400);
+  assert.equal(dispatch.mock.callCount(), 0);
+  const res = makeRes();
+  await authController.sendOtp(req, res);
+  assert.equal(res.body.success, true);
+  assert.equal(res.body.devOtp, undefined);
+  assert.equal(dispatch.mock.callCount(), 1);
+  const [filter, changes] = update.mock.calls[0].arguments;
+  assert.equal(filter.phone, '+91 98765 43210');
+  const sentCode = JSON.parse(dispatch.mock.calls[0].arguments[1].body).variables_values;
+  assert.equal(changes.$set.phoneOtp, authController.hashOtp(sentCode));
+});
+
+test('markNotificationRead rejects invalid ObjectId cleanly', async () => {
+  const req = { params: { id: 'not-an-id' }, user: { _id: 'u1' } };
+  const res = makeRes();
+  await notificationController.markNotificationRead(req, res);
+  assert.equal(res.statusCode, 400);
+});

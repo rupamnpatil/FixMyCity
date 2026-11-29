@@ -1,43 +1,81 @@
 require('express-async-errors');
 const express = require('express');
 const cors = require('cors');
+const helmet = require('helmet');
+const rateLimit = require('express-rate-limit');
 const morgan = require('morgan');
 const mongoose = require('mongoose');
+const Report = require('./models/Report');
+const Authority = require('./models/Authority');
 const errorHandler = require('./middleware/errorHandler');
+const { corsOriginCallback } = require('./utils/corsConfig');
 
 const authRoutes = require('./routes/authRoutes');
 const reportRoutes = require('./routes/reportRoutes');
 const authorityRoutes = require('./routes/authorityRoutes');
 const userRoutes = require('./routes/userRoutes');
 const announcementRoutes = require('./routes/announcementRoutes');
+const notificationRoutes = require('./routes/notificationRoutes');
 
 const app = express();
+const REQUEST_TIMEOUT_MS = parseInt(process.env.REQUEST_TIMEOUT_MS, 10) || 30000;
+app.set('query parser', 'simple');
+
+// Trust reverse proxy headers (Render, Cloudflare, Nginx) for accurate IP rate limiting
+app.set('trust proxy', 1);
+
+app.use(
+  helmet({
+    crossOriginResourcePolicy: { policy: 'cross-origin' },
+  })
+);
 
 app.use(
   cors({
-    origin: (origin, callback) => {
-      // Allow requests with no origin (like mobile apps, curl, Postman)
-      if (!origin) return callback(null, true);
-      // Allow any local development origin (localhost, 127.0.0.1, LAN IPs)
-      if (
-        /^https?:\/\/(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+)(:\d+)?$/.test(
-          origin
-        ) ||
-        process.env.CLIENT_URL === '*' ||
-        !process.env.CLIENT_URL ||
-        origin === process.env.CLIENT_URL
-      ) {
-        return callback(null, true);
-      }
-      callback(null, true);
-    },
+    origin: corsOriginCallback,
     credentials: true,
   })
 );
 
-app.use(express.json({ limit: '10mb' }));
-app.use(express.urlencoded({ extended: true }));
-app.use(morgan('dev'));
+if (process.env.NODE_ENV !== 'test') {
+  app.use(morgan(process.env.NODE_ENV === 'production' ? 'combined' : 'dev'));
+}
+
+// Per-request timeout guard registered before routes so stalled handlers never hang indefinitely
+app.use((req, res, next) => {
+  const timeout = setTimeout(() => {
+    if (!res.headersSent) {
+      res.status(504).json({
+        success: false,
+        message: 'The request timed out. Please try again.',
+      });
+    }
+  }, REQUEST_TIMEOUT_MS);
+
+  res.on('finish', () => clearTimeout(timeout));
+  res.on('close', () => clearTimeout(timeout));
+  next();
+});
+
+const apiLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 300,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    success: false,
+    message: 'Too many requests. Please slow down and try again shortly.',
+  },
+});
+
+app.use('/api', apiLimiter);
+app.use('/api', (_req, res, next) => {
+  res.set('Cache-Control', 'no-store');
+  next();
+});
+
+app.use(express.json({ limit: '1mb' }));
+app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 
 app.get('/', (req, res) =>
   res.json({
@@ -47,16 +85,34 @@ app.get('/', (req, res) =>
   })
 );
 
-// Graceful check for DB readiness before handling /api routes
+app.get('/ready', (req, res) => {
+  const ready = mongoose.connection.readyState === 1;
+  res.status(ready ? 200 : 503).json({ ready });
+});
+
+// Graceful check for DB readiness before handling /api routes (exempt lightweight geocoding proxy)
 app.use((req, res, next) => {
-  if (req.path.startsWith('/api') && mongoose.connection.readyState !== 1) {
+  if (
+    req.path.startsWith('/api') &&
+    !req.path.includes('/search/locations') &&
+    mongoose.connection.readyState !== 1
+  ) {
     return res.status(503).json({
       success: false,
-      message:
-        'Database connection unavailable. Please check if your MongoDB Atlas cluster is running (not paused) and allows IP 0.0.0.0/0.',
+      message: 'Service temporarily unavailable. Please try again shortly.',
     });
   }
   next();
+});
+
+app.get('/api/public/stats', async (req, res) => {
+  const [rows, wardCount] = await Promise.all([
+    Report.aggregate([{ $group: { _id: '$status', count: { $sum: 1 } } }]),
+    Authority.countDocuments(),
+  ]);
+  const reportCount = rows.reduce((total, row) => total + row.count, 0);
+  const resolvedCount = rows.find((row) => row._id === 'resolved')?.count ?? 0;
+  res.set('Cache-Control', 'public, max-age=60').json({ reportCount, resolvedCount, wardCount });
 });
 
 app.use('/api/auth', authRoutes);
@@ -64,6 +120,7 @@ app.use('/api/reports', reportRoutes);
 app.use('/api/authorities', authorityRoutes);
 app.use('/api/users', userRoutes);
 app.use('/api/announcements', announcementRoutes);
+app.use('/api/notifications', notificationRoutes);
 
 app.use((req, res) =>
   res.status(404).json({ success: false, message: 'Route not found' })

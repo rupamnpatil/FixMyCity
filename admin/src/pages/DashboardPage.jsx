@@ -1,286 +1,1461 @@
-import React, { useEffect, useState, useMemo } from 'react';
+import React, { useEffect, useState, useMemo, useRef } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import { motion, useReducedMotion } from 'framer-motion';
+import {
+  Search,
+  Map as MapIcon,
+  Table as TableIcon,
+  Columns,
+  Download,
+  RefreshCw,
+  X,
+  Copy,
+  Check,
+  ExternalLink,
+  Trash2,
+  Upload,
+  ShieldCheck,
+  Building2,
+  ThumbsUp,
+  RotateCcw,
+  Bell,
+  Flag,
+  AlertTriangle,
+  Printer,
+  ChevronLeft,
+  ChevronRight,
+  Compass,
+} from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useLanguage } from '../context/LanguageContext';
+import { useToast } from '../context/ToastContext';
 import client from '../api/client';
 import useSocket from '../hooks/useSocket';
 import ReportMap from '../components/ReportMap';
 import ReportCard from '../components/ReportCard';
 import StatusBadge from '../components/StatusBadge';
+import SkeletonList from '../components/SkeletonList';
+import { getTicketAge } from '../utils/timeAgo';
 import {
-  CATEGORIES, CATEGORY_EMOJI, CATEGORY_LABEL,
-  STATUSES, STATUS_LABELS, STATUS_COLORS,
+  CATEGORIES,
+  CATEGORY_LABEL,
+  STATUSES,
+  STATUS_LABELS,
+  STATUS_COLORS,
+  STATUS_BG,
 } from '../utils/categories';
+
+const PAGE_SIZE = 50;
 
 export default function DashboardPage() {
   const { user } = useAuth();
+  const { t, getCategoryLabel, getStatusLabel } = useLanguage();
+  const { showToast, confirm } = useToast();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const ticketParam = searchParams.get('ticket');
+  const isWardOfficer = Boolean(user?.authorityId);
+  const reduced = useReducedMotion();
+
   const [reports, setReports] = useState([]);
+  const [authorities, setAuthorities] = useState([]);
   const [selected, setSelected] = useState(null);
+  const [viewMode, setViewMode] = useState('split'); // 'split' | 'table' | 'map'
+
+  // Pagination & server filters
+  const [page, setPage] = useState(1);
+  const [totalPages, setTotalPages] = useState(1);
+  const [totalCount, setTotalCount] = useState(0);
+  const [loadedQueueKey, setLoadedQueueKey] = useState(null);
+
+  // Filters
   const [filterStatus, setFilterStatus] = useState('');
   const [filterCategory, setFilterCategory] = useState('');
+  const [filterAuthority, setFilterAuthority] = useState('');
+  const [filterFlagged, setFilterFlagged] = useState(false);
+  const [filterOverdue, setFilterOverdue] = useState(false);
   const [search, setSearch] = useState('');
-  const [loading, setLoading] = useState(true);
-  const [updating, setUpdating] = useState(false);
+  const [settledSearch, setSettledSearch] = useState('');
+  const [sortBy, setSortBy] = useState('newest');
+  const queueKey = JSON.stringify([page, filterStatus, filterCategory, filterAuthority, filterFlagged, filterOverdue, settledSearch.trim(), sortBy]);
 
-  const fetchReports = async () => {
+  // States
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [loadError, setLoadError] = useState('');
+  const [updating, setUpdating] = useState(false);
+  const [copiedCoords, setCopiedCoords] = useState(false);
+  const [copiedId, setCopiedId] = useState(false);
+  const [previewPhoto, setPreviewPhoto] = useState(null);
+
+  // Resolution / Management controls
+  const [adminNote, setAdminNote] = useState('');
+  const [proofFile, setProofFile] = useState(null);
+  const [proofPreview, setProofPreview] = useState('');
+
+  // Bulk Table Selection
+  const [selectedIds, setSelectedIds] = useState([]);
+  const [bulkStatus, setBulkStatus] = useState('in_progress');
+  const [bulkUpdating, setBulkUpdating] = useState(false);
+
+  // Real-time New Report Toast & Stable Database Summary Counts
+  const [liveToast, setLiveToast] = useState(null);
+  const [summaryCounts, setSummaryCounts] = useState(null);
+  const fetchSeqRef = useRef(0);
+  const realtimeReload = useRef(null);
+  const currentQueueKey = useRef(queueKey);
+
+  useEffect(() => {
+    const timer = setTimeout(() => { setSettledSearch(search); setPage(1); }, 250);
+    return () => clearTimeout(timer);
+  }, [search]);
+  useEffect(() => () => clearTimeout(realtimeReload.current), []);
+  useEffect(() => () => { if (proofPreview) URL.revokeObjectURL(proofPreview); }, [proofPreview]);
+
+  const fetchSummaryCounts = async () => {
     try {
-      const res = await client.get('/reports');
-      setReports(res.data.reports || []);
-    } catch (err) {
-      console.log(err.message);
-    } finally {
-      setLoading(false);
+      const res = await client.get('/reports/analytics');
+      if (res.data?.analytics) {
+        setSummaryCounts(res.data.analytics);
+      }
+    } catch {
+      // fallback silently to loaded list stats
     }
   };
 
-  useEffect(() => { fetchReports(); }, []);
+  const fetchReports = async (isManual = false, targetPage = page) => {
+    const seq = ++fetchSeqRef.current;
+    if (isManual) setRefreshing(true);
+    setLoadError('');
+    try {
+      const params = { page: targetPage, limit: PAGE_SIZE };
+      if (filterStatus) params.status = filterStatus;
+      if (filterCategory) params.category = filterCategory;
+      if (!isWardOfficer && filterAuthority) params.authorityId = filterAuthority;
+      if (filterFlagged) params.flagged = 'true';
+      if (filterOverdue) params.overdue = 'true';
+      if (settledSearch.trim()) params.q = settledSearch.trim();
+      params.sort = sortBy;
 
+      const [reportsRes, authRes] = await Promise.all([
+        client.get('/reports', { params }),
+        client.get('/authorities'),
+        fetchSummaryCounts(),
+      ]);
+      if (seq !== fetchSeqRef.current) return;
+
+      const nextReports = reportsRes.data.reports || [];
+      const visibleIds = new Set(nextReports.map((report) => report._id));
+      setReports(nextReports);
+      setLoadedQueueKey(queueKey);
+      setSelectedIds((ids) => ids.filter((id) => visibleIds.has(id)));
+      setTotalCount(reportsRes.data.totalCount ?? nextReports.length);
+      setTotalPages(reportsRes.data.totalPages ?? 1);
+      if (targetPage > (reportsRes.data.totalPages ?? 1)) setPage(reportsRes.data.totalPages ?? 1);
+      setAuthorities(authRes.data.authorities || []);
+
+      setSelected((current) => current ? nextReports.find((row) => row._id === current._id) || current : current);
+    } catch (err) {
+      if (seq === fetchSeqRef.current) {
+        setLoadError(err.response?.data?.message || 'Unable to load the report queue.');
+      }
+    } finally {
+      if (seq === fetchSeqRef.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    }
+  };
+
+  useEffect(() => {
+    clearTimeout(realtimeReload.current);
+    currentQueueKey.current = queueKey;
+    setSelectedIds([]);
+    fetchReports(false, page);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [queueKey]);
+
+  useEffect(() => {
+    if (!ticketParam) { setSelected(null); return; }
+    const controller = new AbortController();
+    setSelected((current) => current?._id === ticketParam ? current : null);
+    client.get(`/reports/${encodeURIComponent(ticketParam)}`, { signal: controller.signal })
+      .then(({ data }) => { if (!controller.signal.aborted && data.report) setSelected(data.report); })
+      .catch((error) => {
+        if (!controller.signal.aborted) showToast(error.response?.data?.message || 'Could not open the report dossier.', 'error');
+      });
+    return () => controller.abort();
+  }, [ticketParam, showToast]);
+
+  useEffect(() => {
+    setAdminNote('');
+    setProofFile(null);
+    setProofPreview('');
+  }, [selected?._id]);
+
+  const selectTicket = (ticket) => {
+    setSelected(ticket);
+    if (ticket?._id) {
+      setSearchParams({ ticket: ticket._id }, { replace: true });
+    } else {
+      setSearchParams({}, { replace: true });
+    }
+  };
+
+  const refreshFromEvent = () => {
+    clearTimeout(realtimeReload.current);
+    realtimeReload.current = setTimeout(() => { void fetchReports(); }, 220);
+  };
   useSocket(
-    (r) => setReports((prev) => (prev.some((x) => x._id === r._id) ? prev : [r, ...prev])),
-    (u) => setReports((prev) => prev.map((r) => (r._id === u._id ? u : r))),
-    ({ id }) => setReports((prev) => prev.filter((r) => r._id !== id))
+    (r) => {
+      refreshFromEvent();
+      setLiveToast(r);
+      setTimeout(() => {
+        setLiveToast((curr) => (curr?._id === r._id ? null : curr));
+      }, 7000);
+    },
+    (u) => {
+      refreshFromEvent();
+      setSelected((prev) => (prev?._id === u._id ? u : prev));
+    },
+    ({ id }) => {
+      refreshFromEvent();
+      setSelected((prev) => (prev?._id === id ? null : prev));
+      if (ticketParam === id) setSearchParams({}, { replace: true });
+    },
+    undefined,
+    undefined,
+    undefined,
+    ({ _id, upvoteCount }) => {
+      refreshFromEvent();
+      setSelected((prev) => (prev?._id === _id ? { ...prev, upvoteCount } : prev));
+    }
   );
 
-  const filtered = useMemo(() => {
-    return reports.filter((r) => {
-      if (filterStatus && r.status !== filterStatus) return false;
-      if (filterCategory && r.category !== filterCategory) return false;
-      if (search) {
-        const q = search.toLowerCase();
-        if (
-          !r.description?.toLowerCase().includes(q) &&
-          !r.address?.toLowerCase().includes(q) &&
-          !r.category?.toLowerCase().includes(q)
-        )
-          return false;
+  const filtered = reports;
+  const selectionMatchesQueue = loadedQueueKey === queueKey && search.trim() === settledSearch.trim() && !loadError;
+  const canChangeSelection = selectionMatchesQueue && !bulkUpdating;
+  const allTicketsSelected = filtered.length > 0 && filtered.every((report) => selectedIds.includes(report._id));
+
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      const tag = e.target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+
+      if (e.key === 'Escape') {
+        if (previewPhoto) setPreviewPhoto(null);
+        else if (selected) selectTicket(null);
+        return;
       }
-      return true;
-    });
-  }, [reports, filterStatus, filterCategory, search]);
 
-  const stats = useMemo(() => ({
-    total: reports.length,
-    pending: reports.filter((r) => r.status === 'submitted').length,
-    progress: reports.filter((r) => r.status === 'in_progress').length,
-    resolved: reports.filter((r) => r.status === 'resolved').length,
-  }), [reports]);
+      if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && filtered.length > 0) {
+        e.preventDefault();
+        const idx = selected ? filtered.findIndex((r) => r._id === selected._id) : -1;
+        const nextIdx =
+          e.key === 'ArrowDown'
+            ? idx < filtered.length - 1
+              ? idx + 1
+              : 0
+            : idx > 0
+            ? idx - 1
+            : filtered.length - 1;
+        selectTicket(filtered[nextIdx]);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filtered, selected, previewPhoto]);
 
-  const updateStatus = async (newStatus) => {
-    if (!selected) return;
-    setUpdating(true);
+  const stats = useMemo(() => {
+    if (summaryCounts) {
+      return {
+        total: summaryCounts.totalReports || 0,
+        submitted: summaryCounts.byStatus?.submitted || 0,
+        assigned: summaryCounts.byStatus?.assigned || 0,
+        progress: summaryCounts.byStatus?.in_progress || 0,
+        resolved: summaryCounts.byStatus?.resolved || 0,
+        flagged: summaryCounts.flaggedCount || 0,
+        overdue: summaryCounts.overdueCount || 0,
+      };
+    }
+    const total = reports.length;
+    const submitted = reports.filter((r) => r.status === 'submitted').length;
+    const assigned = reports.filter((r) => r.status === 'assigned').length;
+    const progress = reports.filter((r) => r.status === 'in_progress').length;
+    const resolved = reports.filter((r) => r.status === 'resolved').length;
+    const flagged = reports.filter((r) => r.flags?.length > 0).length;
+    const overdue = reports.filter(
+      (r) => getTicketAge(r.createdAt, r.status).tone === 'overdue'
+    ).length;
+    return { total, submitted, assigned, progress, resolved, flagged, overdue };
+  }, [summaryCounts, reports]);
+
+  const handleQuickInlineStatus = async (reportId, newStatus) => {
     try {
-      const res = await client.patch(`/reports/${selected._id}/status`, {
+      const res = await client.patch(`/reports/${reportId}/status`, {
         status: newStatus,
-        note: `Updated by ${user.name}`,
+        note: `Quick status update to ${STATUS_LABELS[newStatus] || newStatus} by ${user.name}`,
       });
       setReports((prev) =>
         prev.map((r) => (r._id === res.data.report._id ? res.data.report : r))
       );
-      setSelected(res.data.report);
+      setSelected((prev) => (prev?._id === res.data.report._id ? res.data.report : prev));
+      showToast(`Ticket marked ${STATUS_LABELS[newStatus]}.`, 'success');
     } catch (err) {
-      alert(err.response?.data?.message || 'Update failed');
+      showToast(err.response?.data?.message || 'Status update failed', 'error');
+    }
+  };
+
+  const updateStatus = async (newStatus) => {
+    if (!selected) return;
+    if (adminNote.trim().length < 5) {
+        showToast(
+          'Enter an officer note of at least five characters before updating the status.',
+          'error'
+        );
+        return;
+    }
+    if (newStatus === 'resolved' && !proofFile) {
+        showToast(
+          'Please attach a repair proof photo before marking this ticket Resolved.',
+          'error'
+        );
+        return;
+    }
+    setUpdating(true);
+    try {
+      const noteText =
+        adminNote.trim() || `Updated to ${STATUS_LABELS[newStatus] || newStatus} by ${user.name}`;
+      let res;
+      if (proofFile) {
+        const formData = new FormData();
+        formData.append('status', newStatus);
+        formData.append('note', noteText);
+        formData.append('photo', proofFile);
+        res = await client.patch(`/reports/${selected._id}/status`, formData);
+      } else {
+        res = await client.patch(`/reports/${selected._id}/status`, {
+          status: newStatus,
+          note: noteText,
+        });
+      }
+      setReports((prev) =>
+        prev.map((r) => (r._id === res.data.report._id ? res.data.report : r))
+      );
+      setSelected(res.data.report);
+      setAdminNote('');
+      setProofFile(null);
+      setProofPreview('');
+      showToast(`Ticket updated to ${STATUS_LABELS[newStatus]}.`, 'success');
+    } catch (err) {
+      showToast(err.response?.data?.message || 'Update failed', 'error');
     } finally {
       setUpdating(false);
     }
   };
 
-  const handleDelete = async () => {
+  const handleManageReport = async (patchPayload) => {
     if (!selected) return;
-    if (!window.confirm('Permanently delete this report?')) return;
+    setUpdating(true);
     try {
-      await client.delete(`/reports/${selected._id}`);
-      setReports((prev) => prev.filter((r) => r._id !== selected._id));
-      setSelected(null);
+      const res = await client.patch(`/reports/${selected._id}/manage`, patchPayload);
+      setReports((prev) =>
+        prev.map((r) => (r._id === res.data.report._id ? res.data.report : r))
+      );
+      setSelected(res.data.report);
+      showToast('Ticket assignment/priority saved.', 'success');
     } catch (err) {
-      alert(err.response?.data?.message || 'Delete failed');
+      showToast(err.response?.data?.message || 'Failed to update assignment or priority', 'error');
+    } finally {
+      setUpdating(false);
     }
   };
 
+  const handleBulkStatusUpdate = async () => {
+    if (!canChangeSelection || selectedIds.length === 0) return;
+    setBulkUpdating(true);
+    try {
+      const results = await Promise.allSettled(
+        selectedIds.map((id) =>
+          client.patch(`/reports/${id}/status`, {
+            status: bulkStatus,
+            note: `Bulk updated to ${STATUS_LABELS[bulkStatus] || bulkStatus} by ${user.name}`,
+          })
+        )
+      );
+      const failed = selectedIds.filter((_, index) => results[index].status === 'rejected');
+      const updated = selectedIds.length - failed.length;
+      showToast(failed.length ? `${updated} updated. ${failed.length} failed.` : `Updated ${updated} tickets to ${STATUS_LABELS[bulkStatus]}.`, failed.length ? 'error' : 'success');
+      setSelectedIds((ids) => ids.filter((id) => failed.includes(id)));
+      if (currentQueueKey.current === queueKey) await fetchReports();
+    } catch (err) {
+      showToast(err.response?.data?.message || 'Bulk update failed.', 'error');
+    } finally {
+      setBulkUpdating(false);
+    }
+  };
+
+  const handleDelete = async () => {
+    if (!selected) return;
+    const ok = await confirm({
+      title: 'Delete Grievance Record?',
+      message: 'Permanently delete this report and its uploaded evidence photos from the platform?',
+      confirmLabel: 'Delete Permanently',
+      danger: true,
+    });
+    if (!ok) return;
+
+    try {
+      await client.delete(`/reports/${selected._id}`);
+      setReports((prev) => prev.filter((r) => r._id !== selected._id));
+      selectTicket(null);
+      showToast('Grievance deleted permanently.', 'success');
+    } catch (err) {
+      showToast(err.response?.data?.message || 'Delete failed', 'error');
+    }
+  };
+
+  const handleClearFlags = async () => {
+    if (!selected) return;
+    setUpdating(true);
+    try {
+      const res = await client.delete(`/reports/${selected._id}/flags`);
+      setReports((prev) =>
+        prev.map((r) => (r._id === res.data.report._id ? res.data.report : r))
+      );
+      setSelected(res.data.report);
+      showToast('Community flags cleared.', 'success');
+    } catch (err) {
+      showToast(err.response?.data?.message || 'Failed to clear flags', 'error');
+    } finally {
+      setUpdating(false);
+    }
+  };
+
+  const handleProofChange = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setProofFile(file);
+    setProofPreview(URL.createObjectURL(file));
+  };
+
+  const copyText = async (txt, setFlag) => {
+    try {
+      await navigator.clipboard.writeText(txt);
+      setFlag(true);
+      setTimeout(() => setFlag(false), 1800);
+    } catch {
+      showToast('Clipboard is unavailable. Select and copy the text manually.', 'error');
+    }
+  };
+
+  const exportCsv = () => {
+    const headers = [
+      'Ticket ID',
+      'Category',
+      'Priority',
+      'Status',
+      'Description',
+      'Ward / Zone',
+      'Address',
+      'Latitude',
+      'Longitude',
+      'Reporter',
+      'Upvotes',
+      'Flags',
+      'Created At',
+    ];
+    const escapeCell = (val) => {
+      const value = String(val ?? '');
+      const safe = typeof val === 'string' && (/^\s*[=+@-]|^[\t\r\n]/.test(value)) ? `'${value}` : value;
+      return `"${safe.replace(/"/g, '""')}"`;
+    };
+    const rows = filtered.map((r) => [
+      r._id,
+      CATEGORY_LABEL[r.category] || r.category,
+      r.priority || 'medium',
+      STATUS_LABELS[r.status] || r.status,
+      r.description,
+      r.authorityId?.name || 'Unassigned',
+      r.address || '',
+      r.location?.coordinates?.[1] ?? '',
+      r.location?.coordinates?.[0] ?? '',
+      r.reporterId?.name || 'Citizen',
+      r.upvoteCount ?? r.upvotes?.length ?? 0,
+      r.flags?.length || 0,
+      new Date(r.createdAt).toISOString(),
+    ]);
+    const csv = [headers, ...rows].map((row) => row.map(escapeCell).join(',')).join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `fixmycity-grievances-p${page}-${new Date().toISOString().slice(0, 10)}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+    showToast(`Exported ${rows.length} rows to CSV.`, 'success');
+  };
+
+  const clearSearch = () => {
+    setSearch('');
+    setSettledSearch('');
+  };
+
+  const activeFilters = [
+    filterStatus && { key: 'status', label: getStatusLabel(filterStatus), clear: () => setFilterStatus('') },
+    filterCategory && { key: 'category', label: getCategoryLabel(filterCategory), clear: () => setFilterCategory('') },
+    !isWardOfficer && filterAuthority && {
+      key: 'ward',
+      label: filterAuthority === 'unassigned' ? 'Unassigned Only' : authorities.find((ward) => ward._id === filterAuthority)?.name || 'Selected ward',
+      clear: () => setFilterAuthority(''),
+    },
+    filterFlagged && { key: 'flagged', label: 'Flagged', clear: () => setFilterFlagged(false) },
+    filterOverdue && { key: 'overdue', label: 'Overdue', clear: () => setFilterOverdue(false) },
+    search.trim() && { key: 'search', label: search.trim(), clear: clearSearch },
+  ].filter(Boolean);
+
+  const resetAllFilters = () => {
+    setFilterStatus('');
+    setFilterCategory('');
+    setFilterAuthority('');
+    setFilterFlagged(false);
+    setFilterOverdue(false);
+    clearSearch();
+    setPage(1);
+  };
+
+  const toggleSelectAll = () => {
+    setSelectedIds(allTicketsSelected ? [] : filtered.map((report) => report._id));
+  };
+
+  const toggleRowId = (id) => {
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  };
+
+  const selCoords = selected?.location?.coordinates;
+  const selHasCoords = Array.isArray(selCoords) && selCoords.length === 2;
+  const selLng = selHasCoords ? selCoords[0] : null;
+  const selLat = selHasCoords ? selCoords[1] : null;
+
   return (
-    <div className="h-full flex flex-col">
-      {/* Stats */}
-      <div className="grid grid-cols-4 gap-3 px-6 py-5 bg-slate-50">
-        <Stat label="Total Reports" value={stats.total} accent="slate" />
-        <Stat label="Pending" value={stats.pending} accent="amber" />
-        <Stat label="In Progress" value={stats.progress} accent="violet" />
-        <Stat label="Resolved" value={stats.resolved} accent="teal" />
+    <div className="civic-queue flex h-full flex-col bg-[#f2f5fb]">
+      <div className="atlas-desk-heading flex shrink-0 items-center justify-between gap-3 px-3 pt-3 sm:px-5 sm:pt-4">
+        <h1 className="civic-page-heading">{t('nav.operations')}</h1>
+      </div>
+      {/* Compact Command Metric Filter Ribbon */}
+      <div className="atlas-desk-band flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#dce4f2] px-3 py-2 sm:gap-3 sm:px-5">
+        <div role="group" aria-label="Report status filters" className="flex max-w-full items-center gap-1.5 overflow-x-auto p-0.5">
+          <FilterChip
+            active={!filterStatus && !filterFlagged && !filterOverdue}
+            label="All Tickets"
+            count={stats.total || totalCount}
+            onClick={() => {
+              setFilterStatus('');
+              setFilterFlagged(false);
+              setFilterOverdue(false);
+              setPage(1);
+            }}
+          />
+          <FilterChip
+            active={filterStatus === 'submitted'}
+            label="Submitted"
+            count={stats.submitted}
+            tone="amber"
+            onClick={() => {
+              setFilterFlagged(false);
+              setFilterStatus(filterStatus === 'submitted' ? '' : 'submitted');
+              setPage(1);
+            }}
+          />
+          <FilterChip
+            active={filterStatus === 'assigned'}
+            label="Assigned"
+            count={stats.assigned}
+            tone="blue"
+            onClick={() => {
+              setFilterFlagged(false);
+              setFilterStatus(filterStatus === 'assigned' ? '' : 'assigned');
+              setPage(1);
+            }}
+          />
+          <FilterChip
+            active={filterStatus === 'in_progress'}
+            label="In Progress"
+            count={stats.progress}
+            tone="violet"
+            onClick={() => {
+              setFilterFlagged(false);
+              setFilterStatus(filterStatus === 'in_progress' ? '' : 'in_progress');
+              setPage(1);
+            }}
+          />
+          <FilterChip
+            active={filterStatus === 'resolved'}
+            label="Resolved"
+            count={stats.resolved}
+            tone="emerald"
+            onClick={() => {
+              setFilterFlagged(false);
+              setFilterOverdue(false);
+              setFilterStatus(filterStatus === 'resolved' ? '' : 'resolved');
+              setPage(1);
+            }}
+          />
+          <div className="h-4 w-px bg-slate-200 mx-0.5 hidden sm:block" />
+          <button
+            type="button"
+            onClick={() => {
+              setFilterFlagged((v) => {
+                const next = !v;
+                if (next) {
+                  setFilterStatus('');
+                  setFilterOverdue(false);
+                }
+                return next;
+              });
+              setPage(1);
+            }}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold border transition cursor-pointer ${
+              filterFlagged
+                ? 'bg-rose-600 text-white border-rose-600'
+                : 'bg-white text-slate-600 border-slate-200 hover:border-rose-300'
+            }`}
+          >
+            <Flag className="w-3 h-3" />
+            <span>Flagged ({stats.flagged})</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setFilterOverdue((v) => {
+                const next = !v;
+                if (next && filterStatus === 'resolved') {
+                  setFilterStatus('');
+                }
+                if (next) setFilterFlagged(false);
+                return next;
+              });
+              setPage(1);
+            }}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold border transition cursor-pointer ${
+              filterOverdue
+                ? 'bg-amber-600 text-white border-amber-600'
+                : 'bg-white text-slate-600 border-slate-200 hover:border-amber-300'
+            }`}
+          >
+            <AlertTriangle className="w-3 h-3" />
+            <span>Overdue ({stats.overdue})</span>
+          </button>
+        </div>
+
+        {/* Workspace View Switcher */}
+        <div role="group" aria-label="Operations views" className="atlas-segmented">
+          <button
+            type="button"
+            onClick={() => setViewMode('split')}
+            aria-pressed={viewMode === 'split'}
+            className="inline-flex items-center gap-1.5"
+          >
+            <Columns className="w-3.5 h-3.5" />
+            <span>Queue &amp; Map</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewMode('table')}
+            aria-pressed={viewMode === 'table'}
+            className="inline-flex items-center gap-1.5"
+          >
+            <TableIcon className="w-3.5 h-3.5" />
+            <span>Data Grid</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewMode('map')}
+            aria-pressed={viewMode === 'map'}
+            className="inline-flex items-center gap-1.5"
+          >
+            <MapIcon className="w-3.5 h-3.5" />
+            <span>Full Map</span>
+          </button>
+        </div>
       </div>
 
-      {/* Filters */}
-      <div className="px-6 pb-4 bg-slate-50 flex gap-3 items-center flex-wrap">
-        <input
-          type="text"
-          placeholder="Search description or address…"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          className="bg-white border border-slate-200 rounded-lg px-3 py-2 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-slate-900 focus:border-slate-900 w-64"
-        />
+      {/* Search, Ward Filter & Utilities Bar */}
+      <div className="civic-queue-filters px-5 py-2 bg-[#f2f5fb] flex items-center gap-2 flex-wrap shrink-0">
+        <div className="relative flex-1 min-w-[200px] max-w-sm">
+          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
+          <input
+            type="search"
+            aria-label="Search tickets"
+            placeholder="Search ID, address, description, citizen..."
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            className="w-full bg-white border border-slate-200 rounded-lg pl-8 pr-3 py-1.5 text-xs font-medium text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0B1F3A]"
+          />
+        </div>
+
         <select
-          value={filterStatus}
-          onChange={(e) => setFilterStatus(e.target.value)}
-          className="bg-white border border-slate-200 rounded-lg px-3 py-2 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-slate-900"
-        >
-          <option value="">All Statuses</option>
-          {STATUSES.map((s) => (
-            <option key={s} value={s}>{STATUS_LABELS[s]}</option>
-          ))}
-        </select>
-        <select
+          aria-label="Filter tickets by category"
           value={filterCategory}
-          onChange={(e) => setFilterCategory(e.target.value)}
-          className="bg-white border border-slate-200 rounded-lg px-3 py-2 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-slate-900"
+          onChange={(e) => {
+            setFilterCategory(e.target.value);
+            setPage(1);
+          }}
+          className="bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-700"
         >
           <option value="">All Categories</option>
           {CATEGORIES.map((c) => (
-            <option key={c.id} value={c.id}>{c.emoji} {c.label}</option>
+            <option key={c.id} value={c.id}>
+              {c.label}
+            </option>
           ))}
         </select>
-        {(filterStatus || filterCategory || search) && (
-          <button
-            onClick={() => { setFilterStatus(''); setFilterCategory(''); setSearch(''); }}
-            className="text-[10px] font-bold text-teal-600 uppercase tracking-widest hover:text-teal-700"
+
+        {!isWardOfficer && (
+          <select
+            aria-label="Filter tickets by municipal ward"
+            value={filterAuthority}
+            onChange={(e) => {
+              setFilterAuthority(e.target.value);
+              setPage(1);
+            }}
+            className="bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-700 max-w-[190px]"
           >
-            Clear
-          </button>
+            <option value="">All Municipal Wards</option>
+            <option value="unassigned">Unassigned Only</option>
+            {authorities.map((a) => (
+              <option key={a._id} value={a._id}>
+                {a.name}
+              </option>
+            ))}
+          </select>
         )}
-        <span className="ml-auto text-[10px] text-slate-400 font-bold uppercase tracking-widest">
-          {filtered.length} / {reports.length}
-        </span>
+
+        <select
+          aria-label="Sort tickets"
+          value={sortBy}
+          onChange={(e) => { setSortBy(e.target.value); setPage(1); }}
+          className="bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-700"
+        >
+          <option value="newest">Sort: Newest</option>
+          <option value="priority">Sort: Priority</option>
+          <option value="upvotes">Sort: Most Upvoted</option>
+          <option value="oldest">Sort: Oldest</option>
+        </select>
+
+        {loadError && <p role="alert" className="w-full rounded-lg bg-red-50 px-3 py-2 text-sm text-red-800">{loadError} <button type="button" onClick={() => fetchReports(true)} className="font-bold underline">Try again</button></p>}
+        <div className="ml-auto flex items-center gap-2">
+          <div className="inline-flex items-center gap-1 bg-white border border-slate-200 rounded-lg px-1.5 py-1 text-[11px] font-bold text-slate-600 tabular-nums">
+            <button
+              type="button"
+              disabled={page <= 1}
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+              className="p-0.5 hover:text-[#0B1F3A] disabled:opacity-35 cursor-pointer"
+              title="Previous page"
+            >
+              <ChevronLeft className="w-3.5 h-3.5" />
+            </button>
+            <span className="px-1">
+              Page {page} / {totalPages}
+            </span>
+            <button
+              type="button"
+              disabled={page >= totalPages}
+              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+              className="p-0.5 hover:text-[#0B1F3A] disabled:opacity-35 cursor-pointer"
+              title="Next page"
+            >
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <button
+            onClick={() => fetchReports(true, page)}
+            title="Sync latest data"
+            className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+          </button>
+          <button
+            onClick={exportCsv}
+            className="inline-flex items-center gap-1.5 bg-[#0F766E] hover:bg-[#0D655E] text-white text-xs font-bold px-3 py-1.5 rounded-lg transition cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Export CSV</span>
+          </button>
+        </div>
       </div>
 
-      {/* Body */}
-      <div className="flex-1 min-h-0 flex">
-        <aside className="w-96 bg-white border-r border-slate-200 overflow-y-auto p-4">
-          <p className="text-[10px] font-extrabold text-slate-400 uppercase tracking-widest mb-3">
-            Queue
-          </p>
-          {loading ? (
-            <p className="text-xs text-slate-400">Loading…</p>
-          ) : filtered.length === 0 ? (
-            <p className="text-xs text-slate-400">No reports match filters.</p>
-          ) : (
-            filtered.map((r) => (
-              <ReportCard
-                key={r._id}
-                report={r}
-                active={selected?._id === r._id}
-                onClick={() => setSelected(r)}
-              />
-            ))
-          )}
-        </aside>
+      {activeFilters.length > 0 && (
+        <div role="group" aria-label="Active ticket filters" className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-slate-200 bg-white px-3 pb-2 sm:px-5">
+          {activeFilters.map(({ key, label, clear }) => (
+            <button
+              key={key}
+              type="button"
+              aria-label={`Remove filter ${label}`}
+              title={label}
+              onClick={() => { clear(); setPage(1); }}
+              className="inline-flex min-h-9 min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 text-xs font-semibold text-emerald-900 hover:border-emerald-500 hover:bg-emerald-100"
+            >
+              <span className="max-w-56 truncate">{label}</span>
+              <X size={13} className="shrink-0" aria-hidden="true" />
+            </button>
+          ))}
+          <button type="button" onClick={resetAllFilters} className="inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-lg px-2 text-xs font-semibold text-slate-700 hover:bg-slate-100">
+            <RotateCcw size={13} aria-hidden="true" /> Clear all filters
+          </button>
+        </div>
+      )}
 
-        <main className="flex-1 relative">
-          <ReportMap reports={filtered} selected={selected} onSelect={setSelected} />
+      {/* Live Socket Notification Banner */}
+      {liveToast && (
+        <div className="bg-[#0B1F3A] text-white px-5 py-2 flex items-center justify-between text-xs shrink-0 border-b border-amber-400">
+          <div className="flex items-center gap-2 min-w-0">
+            <Bell className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+            <span className="font-bold text-amber-300 uppercase tracking-wider shrink-0">
+              New Incoming Ticket:
+            </span>
+            <span className="truncate font-medium">
+              [{getCategoryLabel(liveToast.category)}] {liveToast.description}
+            </span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                selectTicket(liveToast);
+                setLiveToast(null);
+              }}
+              className="bg-amber-400 text-[#0B1F3A] px-2.5 py-0.5 rounded font-extrabold text-[11px] cursor-pointer"
+            >
+              Open Ticket
+            </button>
+            <button
+              type="button"
+              onClick={() => setLiveToast(null)}
+              className="text-slate-300 hover:text-white cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
 
-          {selected && (
-            <div className="absolute top-4 right-4 bg-white rounded-xl w-96 max-h-[calc(100%-2rem)] overflow-y-auto shadow-2xl border border-slate-200 z-[1000]">
-              <div className="p-5 border-b border-slate-100 flex justify-between items-start gap-3">
-                <div>
-                  <p className="text-[10px] font-extrabold text-teal-600 uppercase tracking-widest mb-1">
-                    {CATEGORY_EMOJI[selected.category]}{' '}
-                    {CATEGORY_LABEL[selected.category]}
+      {/* Main Workspace Area */}
+      <div className="civic-queue-work flex-1 flex min-h-0 relative overflow-hidden">
+        {viewMode === 'split' && (
+          <>
+            <aside aria-label="Report queue" className="atlas-ops-pane atlas-ops-list w-full overflow-y-auto p-3 shrink-0">
+              <h2 className="mb-3 px-0.5 text-sm font-bold">Report queue</h2>
+              {loading ? (
+                <SkeletonList count={6} heightClass="h-24" />
+              ) : filtered.length === 0 ? (
+                <div className="text-center py-16 px-4">
+                  <p className="text-sm font-bold text-slate-700">No matching grievances</p>
+                  <p className="text-xs text-slate-500 mt-1">
+                    Adjust your filters or navigate pages to view archived tickets.
                   </p>
-                  <h3 className="font-extrabold text-base text-slate-900 tracking-tight">
-                    Report Details
+                </div>
+              ) : (
+                filtered.map((r) => (
+                  <ReportCard
+                    key={r._id}
+                    report={r}
+                    active={selected?._id === r._id}
+                    onClick={() => selectTicket(r)}
+                  />
+                ))
+              )}
+            </aside>
+
+            {/* Expansive GIS Map */}
+            <main className="atlas-ops-pane hidden lg:block flex-1 relative min-w-0 overflow-hidden">
+              <ReportMap
+                reports={filtered}
+                authorities={authorities}
+                selected={selected}
+                onSelect={(r) => selectTicket(r)}
+              />
+            </main>
+          </>
+        )}
+
+        {viewMode === 'map' && (
+          <main className="atlas-ops-pane flex-1 relative overflow-hidden">
+            <ReportMap
+              reports={filtered}
+              authorities={authorities}
+              selected={selected}
+              onSelect={(r) => selectTicket(r)}
+            />
+          </main>
+        )}
+
+        {viewMode === 'table' && (
+          <main className="atlas-ops-pane flex-1 flex flex-col min-w-0 bg-white overflow-hidden">
+            {selectionMatchesQueue && selectedIds.length > 0 && (
+              <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 bg-[#0B1F3A] px-3 py-2.5 text-white sm:px-5">
+                <span role="status" className="text-xs font-bold">
+                  {selectedIds.length} selected on this page
+                </span>
+                <div className="flex items-center gap-2">
+                  <select
+                    aria-label="Bulk ticket status"
+                    disabled={bulkUpdating}
+                    value={bulkStatus}
+                    onChange={(e) => setBulkStatus(e.target.value)}
+                    className="bg-white/10 border border-white/20 text-white rounded-lg px-2.5 py-1 text-xs font-bold"
+                  >
+                    {STATUSES.map((s) => (
+                      <option key={s} value={s} className="text-slate-900">
+                        {getStatusLabel(s)}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={bulkUpdating}
+                    onClick={handleBulkStatusUpdate}
+                    className="bg-amber-400 hover:bg-amber-300 text-[#0B1F3A] text-xs font-extrabold px-3 py-1.5 rounded-lg transition disabled:opacity-50 cursor-pointer"
+                  >
+                    {bulkUpdating ? 'Applying...' : 'Apply Status'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={bulkUpdating}
+                    onClick={() => setSelectedIds([])}
+                    className="text-xs text-slate-300 hover:text-white px-2 cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="flex-1 overflow-auto">
+              <table className="w-full text-left border-collapse">
+                <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 z-10">
+                  <tr className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
+                    <th className="py-3 px-3 w-9">
+                      <input
+                        type="checkbox"
+                        aria-label="Select all tickets on this page"
+                        ref={(node) => { if (node) node.indeterminate = selectionMatchesQueue && selectedIds.length > 0 && !allTicketsSelected; }}
+                        disabled={!canChangeSelection || filtered.length === 0}
+                        checked={selectionMatchesQueue && allTicketsSelected}
+                        onChange={toggleSelectAll}
+                      />
+                    </th>
+                    <th className="py-3 px-3">Issue</th>
+                    <th className="py-3 px-3">Ward / Zone</th>
+                    <th className="py-3 px-3">Citizen</th>
+                    <th className="py-3 px-3">Priority &amp; Flags</th>
+                    <th className="py-3 px-3">Quick Status</th>
+                    <th className="py-3 px-3 text-right">SLA Age</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-xs">
+                  {filtered.map((r) => {
+                    const age = getTicketAge(r.createdAt, r.status);
+                    const isSelectedRow = selected?._id === r._id;
+                    return (
+                      <tr
+                        key={r._id}
+                        onClick={() => selectTicket(r)}
+                        className={`cursor-pointer transition ${
+                          isSelectedRow ? 'bg-blue-50/70' : 'hover:bg-slate-50'
+                        }`}
+                      >
+                        <td className="py-2.5 px-3" onClick={(e) => e.stopPropagation()}>
+                          <input
+                            type="checkbox"
+                            aria-label={`Select ticket ${r.description || r._id}`}
+                            disabled={!canChangeSelection}
+                            checked={selectionMatchesQueue && selectedIds.includes(r._id)}
+                            onChange={() => toggleRowId(r._id)}
+                          />
+                        </td>
+                        <td className="py-2.5 px-3 max-w-xs">
+                          <p className="font-bold text-[#0B1F3A] truncate">
+                            {getCategoryLabel(r.category)}
+                          </p>
+                          <p className="text-[11px] text-slate-500 truncate">{r.description}</p>
+                        </td>
+                        <td className="py-2.5 px-3 text-[11px] font-semibold text-slate-700">
+                          {r.authorityId?.name || (
+                            <span className="text-amber-700 font-bold">Unassigned</span>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3 text-[11px]">
+                          <p className="font-semibold text-slate-800">
+                            {r.reporterId?.name || 'Citizen'}
+                          </p>
+                          <p className="text-[10px] text-slate-400">
+                            ▲ {r.upvoteCount ?? r.upvotes?.length ?? 0} upvotes
+                          </p>
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span
+                              className={`text-[10px] font-extrabold uppercase px-2 py-0.5 rounded border ${
+                                r.priority === 'high'
+                                  ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                  : r.priority === 'low'
+                                  ? 'bg-slate-100 text-slate-600 border-slate-200'
+                                  : 'bg-amber-50 text-amber-700 border-amber-200'
+                              }`}
+                            >
+                              {r.priority || 'medium'}
+                            </span>
+                            {r.flags?.length > 0 && (
+                              <span
+                                title="Flagged by citizens"
+                                className="inline-flex items-center gap-0.5 text-[10px] font-extrabold px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 border border-rose-200"
+                              >
+                                <Flag className="w-2.5 h-2.5" />
+                                {r.flags.length}
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-3" onClick={(e) => e.stopPropagation()}>
+                          <select
+                            value={r.status}
+                            onChange={(e) => handleQuickInlineStatus(r._id, e.target.value)}
+                            style={{
+                              backgroundColor: STATUS_BG[r.status] || '#F1F5F9',
+                              color: STATUS_COLORS[r.status] || '#0B1F3A',
+                              borderColor: `${STATUS_COLORS[r.status] || '#CBD5E1'}55`,
+                            }}
+                            className="border rounded-lg px-2 py-1 text-[11px] font-extrabold focus:outline-none focus:ring-2 focus:ring-[#0B1F3A] cursor-pointer"
+                          >
+                            {STATUSES.map((s) => (
+                              <option
+                                key={s}
+                                value={s}
+                                style={{ color: '#0B1F3A', backgroundColor: '#FFFFFF' }}
+                              >
+                                {getStatusLabel(s)}
+                              </option>
+                            ))}
+                          </select>
+                        </td>
+                        <td className="py-2.5 px-3 text-right tabular-nums">
+                          <span
+                            className={`text-[10px] font-bold px-2 py-0.5 rounded border ${
+                              age.tone === 'overdue'
+                                ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                : age.tone === 'warning'
+                                ? 'bg-amber-50 text-amber-700 border-amber-200'
+                                : 'bg-slate-100 text-slate-600 border-slate-200'
+                            }`}
+                          >
+                            {age.label}
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </main>
+        )}
+
+        {/* Slide-Over Right Drawer Inspector */}
+        {selected && (
+          <>
+            <div
+              onClick={() => selectTicket(null)}
+              className="fixed inset-0 bg-slate-950/25 z-[1190] print:hidden"
+            />
+            <motion.aside role="dialog" aria-modal="true" aria-label="Report dossier" initial={reduced ? false : { x: 80, opacity: 0 }}
+              animate={{ x: 0, opacity: 1 }} transition={{ duration: reduced ? 0 : 0.19 }}
+              className="ticket-dossier fixed top-0 right-0 bottom-0 w-full max-w-[480px] bg-white border-l border-slate-200 flex flex-col z-[1200] shadow-2xl">
+              <div className="p-4 bg-[#0B1F3A] text-white flex justify-between items-start gap-3 shrink-0 border-b-2 border-amber-400">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 mb-1">
+                    <span className="text-[11px] font-extrabold text-amber-300 uppercase tracking-wider truncate">
+                      {getCategoryLabel(selected.category)}
+                    </span>
+                    <StatusBadge status={selected.status} />
+                  </div>
+                  <h3 className="font-bold text-sm text-white leading-snug line-clamp-2">
+                    {selected.description}
                   </h3>
+                  <div className="flex items-center gap-2 mt-2">
+                    <button
+                      type="button"
+                      onClick={() => copyText(selected._id, setCopiedId)}
+                      className="inline-flex items-center gap-1 text-[10px] font-mono bg-white/10 hover:bg-white/20 px-2 py-0.5 rounded text-slate-200 cursor-pointer"
+                    >
+                      {copiedId ? <Check className="w-3 h-3 text-emerald-300" /> : <Copy className="w-3 h-3" />}
+                      <span>#{selected._id.slice(-8).toUpperCase()}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => window.print()}
+                      className="inline-flex items-center gap-1 text-[10px] font-bold bg-white/10 hover:bg-white/20 px-2 py-0.5 rounded text-slate-200 cursor-pointer print:hidden"
+                    >
+                      <Printer className="w-3 h-3" />
+                      <span>Print Order</span>
+                    </button>
+                  </div>
                 </div>
                 <button
-                  onClick={() => setSelected(null)}
-                  className="text-slate-400 hover:text-slate-900 text-lg leading-none"
+                  onClick={() => selectTicket(null)}
+                  className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 hover:text-white transition cursor-pointer shrink-0 print:hidden"
+                  title="Close Inspector (Esc)"
                 >
-                  ✕
+                  <X className="w-4 h-4" />
                 </button>
               </div>
 
-              <div className="p-5">
-                <StatusBadge status={selected.status} />
-
-                {selected.photoUrl && (
-                  <img
-                    src={selected.photoUrl}
-                    alt="report"
-                    className="w-full h-44 object-cover rounded-lg mt-4 border border-slate-100"
-                  />
+              <div className="flex-1 overflow-y-auto p-4 space-y-4">
+                {selected.flags?.length > 0 && (
+                  <div className="bg-rose-50 border border-rose-200 rounded-xl p-3 flex items-start justify-between gap-2.5">
+                    <div className="min-w-0">
+                      <p className="inline-flex items-center gap-1.5 text-[11px] font-extrabold text-rose-800 uppercase tracking-wider">
+                        <Flag className="w-3.5 h-3.5" />
+                        <span>Community Abuse Flag ({selected.flags.length})</span>
+                      </p>
+                      <p className="text-[11px] text-rose-700 mt-1 break-words">
+                        Latest reason:{' '}
+                        {selected.flags[selected.flags.length - 1]?.reason || 'Reported by citizen'}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={updating}
+                      onClick={handleClearFlags}
+                      className="shrink-0 bg-white hover:bg-rose-100 text-rose-700 border border-rose-300 text-[10px] font-extrabold uppercase tracking-wider px-2.5 py-1.5 rounded-lg cursor-pointer disabled:opacity-50"
+                    >
+                      Clear Flags
+                    </button>
+                  </div>
                 )}
 
-                <p className="text-sm text-slate-700 mt-4 leading-relaxed">
-                  {selected.description}
-                </p>
+                {(selected.photoUrl || selected.resolvedPhotoUrl) && (
+                  <div
+                    className={`grid gap-2 ${
+                      selected.photoUrl && selected.resolvedPhotoUrl ? 'grid-cols-2' : 'grid-cols-1'
+                    }`}
+                  >
+                    {selected.photoUrl && (
+                      <button type="button" aria-label="View original evidence photo"
+                        onClick={() => setPreviewPhoto(selected.photoUrl)}
+                        className="relative rounded-xl overflow-hidden border border-slate-200 cursor-zoom-in group bg-slate-900"
+                      >
+                        <img
+                          src={selected.photoUrl}
+                          alt="Before evidence"
+                          className="w-full h-36 object-cover group-hover:opacity-90 transition"
+                        />
+                        <span className="absolute top-2 left-2 bg-slate-950/80 text-white text-[9px] font-bold uppercase px-2 py-0.5 rounded">
+                          Before
+                        </span>
+                      </button>
+                    )}
+                    {selected.resolvedPhotoUrl && (
+                      <button type="button" aria-label="View completion proof photo"
+                        onClick={() => setPreviewPhoto(selected.resolvedPhotoUrl)}
+                        className="relative rounded-xl overflow-hidden border-2 border-emerald-500 cursor-zoom-in group bg-slate-900"
+                      >
+                        <img
+                          src={selected.resolvedPhotoUrl}
+                          alt="After proof"
+                          className="w-full h-36 object-cover group-hover:opacity-90 transition"
+                        />
+                        <span className="absolute top-2 left-2 bg-emerald-600 text-white text-[9px] font-bold uppercase px-2 py-0.5 rounded">
+                          After Proof
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                )}
 
-                <div className="mt-4 space-y-2 text-xs">
-                  <InfoLine label="Address" value={selected.address || '—'} />
-                  <InfoLine
-                    label="Reported"
-                    value={new Date(selected.createdAt).toLocaleString()}
+                {/* Workflow Action + Repair Proof */}
+                <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200 space-y-2.5 print:hidden">
+                  <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500 block">
+                    Workflow Action &amp; Resolution Proof
+                  </span>
+
+                  <input
+                    type="text"
+                    aria-label="Officer remarks"
+                    placeholder="Officer remarks / field crew note..."
+                    value={adminNote}
+                    onChange={(e) => setAdminNote(e.target.value)}
+                    className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-2 text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#0B1F3A]"
                   />
-                  {selected.reporterId?.name && (
-                    <InfoLine label="Reported by" value={selected.reporterId.name} />
-                  )}
-                  <InfoLine label="Upvotes" value={selected.upvotes?.length || 0} />
-                </div>
 
-                <div className="border-t border-slate-100 pt-4 mt-5">
-                  <p className="text-[10px] font-extrabold text-slate-400 uppercase tracking-widest mb-3">
-                    Change Status
-                  </p>
-                  <div className="flex flex-wrap gap-2">
+                  <label className="flex items-center justify-between bg-white border border-dashed border-slate-300 rounded-lg px-3 py-2 cursor-pointer hover:border-[#0B1F3A] transition">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700">
+                      <Upload className="w-3.5 h-3.5 text-[#0F766E]" />
+                      <span>{proofFile ? proofFile.name : 'Attach Repair Proof Photo'}</span>
+                    </span>
+                    <span className="text-[10px] font-bold bg-slate-100 px-2 py-0.5 rounded text-slate-700">
+                      Browse
+                    </span>
+                    <input
+                      type="file"
+                      aria-label="Attach repair proof photo"
+                      accept="image/*"
+                      onChange={handleProofChange}
+                      className="sr-only"
+                    />
+                  </label>
+
+                  {proofPreview && (
+                    <div className="relative">
+                      <img
+                        src={proofPreview}
+                        alt="Proof preview"
+                        className="w-full h-28 object-cover rounded-lg border border-slate-200"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setProofFile(null);
+                          setProofPreview('');
+                        }}
+                        className="absolute top-1.5 right-1.5 bg-slate-900/80 text-white text-[10px] font-bold px-2 py-0.5 rounded cursor-pointer"
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-2 gap-2 pt-1">
                     {STATUSES.filter((s) => s !== selected.status).map((s) => (
                       <button
                         key={s}
                         disabled={updating}
                         onClick={() => updateStatus(s)}
-                        className="px-3 py-1.5 text-[10px] font-extrabold uppercase tracking-wider text-white rounded-md transition hover:opacity-90 disabled:opacity-50"
+                        className="px-2.5 py-2 text-[10px] font-extrabold uppercase tracking-wider text-white rounded-lg transition hover:brightness-110 disabled:opacity-50 cursor-pointer"
                         style={{ backgroundColor: STATUS_COLORS[s] }}
                       >
-                        {STATUS_LABELS[s]}
+                        Mark {getStatusLabel(s)}
                       </button>
                     ))}
                   </div>
                 </div>
 
+                {/* Ward Routing & Priority */}
+                <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200 space-y-3 print:hidden">
+                  <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500 block">
+                    Ward Routing &amp; Priority
+                  </span>
+
+                  <div>
+                    <label className="text-[10px] font-bold text-slate-500 block mb-1">
+                      Assigned Municipal Ward
+                    </label>
+                    <select
+                      disabled={updating || isWardOfficer}
+                      value={selected.authorityId?._id || ''}
+                      onChange={(e) =>
+                        handleManageReport({ authorityId: e.target.value || null })
+                      }
+                      className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-2 text-xs font-bold text-slate-800 disabled:opacity-70"
+                    >
+                      <option value="">Unassigned (Manual Review)</option>
+                      {authorities.map((a) => (
+                        <option key={a._id} value={a._id}>
+                          {a.name} — {a.department}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="text-[10px] font-bold text-slate-500 block mb-1">
+                      Severity Priority
+                    </label>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {['low', 'medium', 'high'].map((p) => {
+                        const activePrio = (selected.priority || 'medium') === p;
+                        return (
+                          <button
+                            key={p}
+                            type="button"
+                            disabled={updating}
+                            onClick={() => handleManageReport({ priority: p })}
+                            className={`py-1.5 rounded-lg text-[10px] font-extrabold uppercase tracking-wider border transition cursor-pointer ${
+                              activePrio
+                                ? 'bg-[#0B1F3A] text-white border-[#0B1F3A]'
+                                : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
+                            }`}
+                          >
+                            {p}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+
+                {/* GPS & Navigation */}
+                <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500 inline-flex items-center gap-1">
+                      <Compass className="w-3 h-3 text-[#0F766E]" /> Geo-Location
+                    </span>
+                    {selHasCoords && (
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            copyText(`${selLat.toFixed(6)}, ${selLng.toFixed(6)}`, setCopiedCoords)
+                          }
+                          className="inline-flex items-center gap-1 text-[10px] font-bold text-slate-600 hover:text-[#0B1F3A] cursor-pointer"
+                        >
+                          {copiedCoords ? (
+                            <Check className="w-3 h-3 text-emerald-600" />
+                          ) : (
+                            <Copy className="w-3 h-3" />
+                          )}
+                          <span>{copiedCoords ? 'Copied' : 'Copy GPS'}</span>
+                        </button>
+                        <a
+                          href={`https://www.google.com/maps/search/?api=1&query=${selLat},${selLng}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 text-[10px] font-bold text-[#0F766E] hover:underline"
+                        >
+                          <span>Maps</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      </div>
+                    )}
+                  </div>
+                  <p className="text-xs font-semibold text-slate-800">
+                    {selected.address || 'No street address entered'}
+                  </p>
+                  {selHasCoords && (
+                    <p className="text-[11px] font-mono text-slate-500 tabular-nums">
+                      {selLat.toFixed(6)}° N, {selLng.toFixed(6)}° E
+                    </p>
+                  )}
+                </div>
+
+                {/* Citizen & Community Details */}
+                <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200 space-y-2 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-[#0B1F3A] flex items-center gap-1.5">
+                      <span>{selected.reporterId?.name || 'Citizen'}</span>
+                      {(selected.reporterId?.isEmailVerified ||
+                        selected.reporterId?.isPhoneVerified) && (
+                        <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
+                      )}
+                    </span>
+                    <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#0F766E]">
+                      <ThumbsUp className="w-3 h-3" />
+                      {selected.upvoteCount ?? selected.upvotes?.length ?? 0} upvotes
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-3 text-[11px] text-slate-600">
+                    {selected.reporterId?.email && (
+                      <a
+                        href={`mailto:${selected.reporterId.email}`}
+                        className="hover:underline font-medium"
+                      >
+                        {selected.reporterId.email}
+                      </a>
+                    )}
+                    {selected.reporterId?.phone && (
+                      <a
+                        href={`tel:${selected.reporterId.phone}`}
+                        className="text-[#0F766E] font-bold hover:underline"
+                      >
+                        {selected.reporterId.phone}
+                      </a>
+                    )}
+                  </div>
+                  {selected.authorityId?.name && (
+                    <p className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-600 pt-1">
+                      <Building2 className="w-3.5 h-3.5 text-[#0B1F3A]" />
+                      {selected.authorityId.name} ({selected.authorityId.department})
+                    </p>
+                  )}
+                </div>
+
+                {/* Audit Trail */}
+                <div>
+                  <h4 className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500 mb-2">
+                    Status Audit Trail
+                  </h4>
+                  <div className="space-y-2.5 border-l-2 border-slate-200 pl-3 ml-1">
+                    {(selected.statusHistory || []).map((h, i) => (
+                      <div key={i} className="relative">
+                        <span
+                          className="w-2.5 h-2.5 rounded-full absolute -left-[19px] top-1 border-2 border-white"
+                          style={{ backgroundColor: STATUS_COLORS[h.status] || '#64748b' }}
+                        />
+                        <p className="text-xs font-bold text-[#0B1F3A]">
+                          {getStatusLabel(h.status)}
+                        </p>
+                        {h.note && <p className="text-[11px] text-slate-600">{h.note}</p>}
+                        <p className="text-[10px] text-slate-400">
+                          {new Date(h.timestamp).toLocaleString('en-IN')}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div className="p-3 border-t border-slate-200 bg-slate-50 shrink-0 print:hidden">
                 <button
+                  type="button"
                   onClick={handleDelete}
-                  className="w-full mt-4 bg-red-50 hover:bg-red-100 text-red-600 border border-red-200 font-extrabold py-2 rounded-md text-[10px] uppercase tracking-widest transition"
+                  className="w-full inline-flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-bold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 transition cursor-pointer"
                 >
-                  Delete Report
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Delete Report Permanently</span>
                 </button>
               </div>
-            </div>
-          )}
-        </main>
+            </motion.aside>
+          </>
+        )}
       </div>
+
+      {/* Photo Lightbox Modal */}
+      {previewPhoto && (
+        <div
+          onClick={() => setPreviewPhoto(null)}
+          className="fixed inset-0 z-[2000] bg-slate-950/90 flex items-center justify-center p-6 cursor-zoom-out"
+        >
+          <img
+            src={previewPhoto}
+            alt="Full evidence"
+            className="max-w-full max-h-full rounded-xl shadow-2xl border border-white/20"
+          />
+          <button
+            type="button"
+            onClick={() => setPreviewPhoto(null)}
+            className="absolute top-5 right-5 p-2 rounded-full bg-white/10 hover:bg-white/20 text-white cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+      )}
     </div>
   );
 }
 
-function Stat({ label, value, accent }) {
-  const accentClass = {
-    slate: 'text-slate-900',
-    amber: 'text-amber-600',
-    violet: 'text-violet-600',
-    teal: 'text-teal-600',
-  }[accent];
-
+function FilterChip({ active, label, count, tone = 'green', onClick }) {
   return (
-    <div className="bg-white rounded-xl border border-slate-200 p-4">
-      <p className={`text-3xl font-extrabold tracking-tight ${accentClass}`}>
-        {value}
-      </p>
-      <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mt-1">
-        {label}
-      </p>
-    </div>
-  );
-}
-
-function InfoLine({ label, value }) {
-  return (
-    <div className="flex justify-between gap-3">
-      <span className="text-slate-400 font-bold uppercase tracking-wider text-[10px]">
-        {label}
-      </span>
-      <span className="text-slate-700 font-semibold text-right truncate">
-        {value}
-      </span>
-    </div>
+    <button
+      type="button"
+      onClick={onClick}
+      aria-pressed={active}
+      className={`civic-metric atlas-metric-${tone} shrink-0 cursor-pointer whitespace-nowrap border text-xs font-bold`}
+    >
+      <strong className="tabular-nums">{count}</strong>
+      <span>{label}</span>
+    </button>
   );
 }

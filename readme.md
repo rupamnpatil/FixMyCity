@@ -1,4 +1,4 @@
-# Reality Check — A Location-Based Civic Maintenance Platform
+# FixMyCity — A Location-Based Civic Maintenance Platform
 
 A full-stack civic reporting platform that lets citizens report municipal infrastructure issues (potholes, broken streetlights, sanitation problems, water leaks, and more) via a mobile app, and enables municipal authorities to track, filter, and resolve them through a real-time web dashboard.
 
@@ -35,11 +35,11 @@ A full-stack civic reporting platform that lets citizens report municipal infras
 
 Cities face a chronic gap between citizens noticing civic problems and municipal authorities resolving them. Complaint helplines are slow, social media posts get lost, and existing apps are fragmented by department.
 
-**Reality Check** closes this gap by combining:
+**FixMyCity** closes this gap by combining:
 
 - A **citizen mobile app** for reporting issues with location and photographic evidence
 - A **municipal web dashboard** for authorities to see all incoming reports on a live map and update their status in real time
-- A **Node.js backend** that auto-routes reports to the correct municipal zone using geospatial queries, detects duplicates within a 15-meter radius, and syncs everything over WebSockets
+- A **Node.js backend** that auto-routes reports to the correct municipal zone using geospatial queries, detects duplicates within a 50-meter radius, and syncs updates over WebSockets
 
 ---
 
@@ -188,8 +188,8 @@ Make sure you have these installed and set up before starting:
 ### 1. Clone the Repository
 
 ```bash
-git clone https://github.com/YOUR_USERNAME/reality-check.git
-cd reality-check
+git clone --branch codex/web-deploy https://github.com/rupamnpatil/FixMyCity.git
+cd FixMyCity
 ```
 
 ### 2. Backend Setup
@@ -211,7 +211,7 @@ Open `.env` and fill in your credentials:
 PORT=5000
 NODE_ENV=development
 MONGO_URI=mongodb+srv://USERNAME:PASSWORD@cluster.mongodb.net/civic_platform
-JWT_SECRET=make_this_a_long_random_string
+JWT_SECRET=<generate-a-unique-random-secret>
 JWT_EXPIRES_IN=7d
 CLOUDINARY_CLOUD_NAME=your_cloud_name
 CLOUDINARY_API_KEY=your_api_key
@@ -219,10 +219,10 @@ CLOUDINARY_API_SECRET=your_api_secret
 CLIENT_URL=*
 ```
 
-Seed the database to create sample municipal zones and demo users:
+For a disposable development database, set `SEED_ADMIN_PASSWORD`, `SEED_OFFICER_PASSWORD`, and `SEED_CITIZEN_PASSWORD` in `backend/.env`. Confirm the database name before running the seed command, which replaces existing records.
 
 ```bash
-npm run seed
+npm run seed -- --confirm
 ```
 
 ### 3. Mobile App Setup
@@ -267,6 +267,14 @@ VITE_SOCKET_URL=http://192.168.1.2:5000
 ---
 
 ## Running the Project
+
+### Website demo without a backend
+
+From the `admin` directory, run `npm ci --workspaces=false` and `npm run dev:demo`. Open the localhost URL Vite prints and use the **Demo** menu to switch between Public, Verified Citizen, Ward Officer, and Super Admin. Demo records and uploads stay in the browser tab session. Use invented details and sample photos. Demo map tiles still require internet access.
+
+Use `npm run build` for the production website and leave `VITE_DEMO_MODE` unset or set to `false`. Use `npm run build:demo` for a static demo build. `npm run test:e2e` runs the mobile-width demo workflow with Chrome installed locally.
+
+Live address search uses the Find button by default. To enable suggestions as the user types, configure a compatible geocoder in `GEOCODER_BASE_URL` and set `GEOCODER_ALLOW_AUTOCOMPLETE=true` on the backend and `VITE_ADDRESS_AUTOCOMPLETE=true` on the web app. The public Nominatim API prohibits autocomplete. [Nominatim usage policy](https://operations.osmfoundation.org/policies/nominatim/)
 
 You need **three terminals** running simultaneously.
 
@@ -313,14 +321,14 @@ Open **http://localhost:3000** in your browser.
 
 ---
 
-## Demo Credentials
+## Seeded development accounts
 
-After running `npm run seed`, these accounts are created:
+The development seed script creates the accounts below using the passwords you set in `backend/.env`.
 
 | Role | Email | Password |
 |------|-------|----------|
-| Admin | admin@civic.com | admin123 |
-| Citizen | citizen@civic.com | citizen123 |
+| Admin | admin@civic.com | Set in `backend/.env` |
+| Citizen | citizen@civic.com | Set in `backend/.env` |
 
 You can also register a new citizen account directly from the mobile app.
 
@@ -396,7 +404,7 @@ const authority = await Authority.findOne({
 
 ### 2. Duplicate Detection
 
-Before creating a new report, the backend checks for a similar report within 15 meters:
+Before creating a new report, the backend checks for a similar report within 50 meters:
 
 ```javascript
 const duplicate = await Report.findOne({
@@ -454,25 +462,35 @@ Import the Postman collection from `docs/postman_collection.json` and run the re
 
 ## Deployment
 
+### Staging and Android release
+
+1. Deploy `render.yaml` to Render from a reviewed Git branch. Set `MONGO_URI` to a staging Atlas database, configure Cloudinary and the email sender, and set `CLIENT_URL` to the exact staging web origin. Verify `/ready` returns HTTP 200 after MongoDB connects. Use separate credentials, storage, and data for production.
+2. Import the repository into Vercel with `admin` as the project root and Vite as the framework. Set `VITE_API_URL` to the staging API origin plus `/api` and `VITE_SOCKET_URL` to the API origin. The website, citizen portal, and staff dashboard use `/`, `/app`, and `/admin` respectively. Test direct navigation to `/privacy` and `/support#account-deletion` and confirm the support email is monitored.
+3. From `mobile`, sign in to the project's Expo account and use `eas init` to link the app if needed. In EAS, set `EXPO_PUBLIC_API_URL` and `EXPO_PUBLIC_WEB_URL` separately for the `preview` and `production` environments. Use HTTPS origins without `/api`. Point preview to staging and production to the live services. These variables are embedded in the app and are public.
+4. Use `eas build --platform android --profile development` with `npm run dev-client` for development. Use `eas build --platform android --profile preview` to install a standalone APK. On a real device, verify signup and OTP, photo/location permissions, report submission, staff resolution, citizen status updates, and account deletion against staging.
+5. Confirm the Expo and Play Console organization owners and Android package ID before creating the store record. Run `eas build --platform android --profile production` to create the signed AAB and verify its target SDK in Play Console. Start with internal testing, then use closed testing if the account requires it. Before production, verify Data Safety disclosures, any municipal affiliation claims, report moderation, and the public account-deletion URL. Android background push requires separate Firebase credentials and device verification.
+
+References: [Expo builds](https://docs.expo.dev/build/setup/), [EAS environments](https://docs.expo.dev/eas/environment-variables/), [Google Play account deletion](https://support.google.com/googleplay/android-developer/answer/13327111), [Google Play testing](https://support.google.com/googleplay/android-developer/answer/14151465).
+
 ### Backend on Render
 
-1. Push your code to GitHub
-2. Go to [render.com](https://render.com) → New → **Web Service**
-3. Connect your GitHub repository
-4. Set root directory to `backend`
-5. Build command: `npm install`
-6. Start command: `node src/server.js`
-7. Add environment variables from your `.env` file
-8. Deploy
+1. Push the reviewed code to GitHub. Create a Render Blueprint from `render.yaml`, or create a Node Web Service with root directory `backend`, build command `npm ci --workspaces=false && npm test`, start command `npm start`, and health check path `/ready`.
+2. Add `MONGO_URI`, `JWT_SECRET`, `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, and `CLOUDINARY_API_SECRET` under the service’s Environment settings. Set `NODE_ENV=production` and set `CLIENT_URL` to the exact Vercel or custom web origin. Update it after creating the frontend if you do not know that origin yet.
+3. Deploy and open `/ready` on the API origin. Expect HTTP 200 with `{"ready":true}`. Keep API and database credentials in Render’s environment settings. [Render setup](https://render.com/docs/deploy-node-express-app) · [Environment variables](https://render.com/docs/configure-environment-variables)
 
-### Admin Dashboard on Vercel
+### Website on Vercel
 
-1. Go to [vercel.com](https://vercel.com) → New Project
-2. Import your repository
-3. Set root directory to `admin`
-4. Framework preset: **Vite**
-5. Add environment variables `VITE_API_URL` and `VITE_SOCKET_URL` pointing to your Render URL
-6. Deploy
+1. Import the same GitHub repository into Vercel. Set the root directory to `admin`, framework to **Vite**, build command to `npm run build`, and output directory to `dist`.
+2. Set `VITE_API_URL` to the Render API origin with `/api` appended, `VITE_SOCKET_URL` to the origin itself, and `VITE_DEMO_MODE=false`. Deploy after saving the variables. [Vite on Vercel](https://vercel.com/docs/frameworks/frontend/vite)
+3. Add the final web origin to Render’s `CLIENT_URL` and redeploy the backend if it changed. Check signup and verification at `/`, the citizen portal at `/app`, and staff sign-in via `/admin`.
+
+### Real verification codes
+
+Locally, put provider settings in `backend/.env`, restart the backend, and start the web app with `npm run dev` from `admin`. On Render, set the same provider variables under **Environment** and redeploy. The browser demo displays sample codes.
+
+- **Email.** Verify a domain in Resend by adding the DNS records it provides. Set `RESEND_API_KEY` to a sending key and `EMAIL_FROM` to an address on that verified domain. The same settings send password reset emails. SMTP is also supported through the variables in `backend/.env.example`. [Resend domain setup](https://resend.com/docs/dashboard/domains/introduction)
+- **Indian SMS.** Register your entity, sender header and OTP content template through DLT. Add the approved template in Fast2SMS DLT Manager and use a template with a single variable for the six-digit code. Set `FAST2SMS_API_KEY`, `FAST2SMS_DLT_SENDER_ID`, and `FAST2SMS_DLT_MESSAGE_ID` using Fast2SMS’s Message ID from the template card. Then set `ENABLE_SMS_OTP=true`. [Fast2SMS DLT setup](https://www.fast2sms.com/help/dlt-sms-api-guide/)
+- Sign up with an inbox and Indian mobile number you control. Verify email on the signup screen. Request a text through **Verify by SMS** on that screen or in the citizen profile. Use the received codes to check delivery and verification.
 
 ### Mobile App
 

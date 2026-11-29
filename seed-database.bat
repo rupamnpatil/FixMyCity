@@ -1,18 +1,20 @@
 @echo off
 setlocal
-title Reality Check - Database Seeder
+title FixMyCity - Database Seeder
 cd /d "%~dp0backend"
 
 echo ================================================================
-echo   REALITY CHECK - SEEDING MUNICIPAL ZONES & DEMO DATA
+echo   FIXMYCITY - SEEDING MUNICIPAL ZONES & DEMO DATA
 echo ================================================================
 echo.
 npm run seed
+if errorlevel 1 (
+  pause
+  exit /b 1
+)
 echo.
 echo ================================================================
-echo Done! Default accounts:
-echo   * Admin:   admin@civic.com   / admin123
-echo   * Citizen: citizen@civic.com / citizen123
+echo Done. Use the credentials configured in backend\.env.
 echo ================================================================
 echo.
 pause

@@ -17,13 +17,19 @@ async function refreshUserBadges(userId) {
   const user = await User.findById(userId);
   if (!user) return null;
 
-  const reports = await Report.find({ reporterId: userId });
+  const reports = await Report.find({ reporterId: userId })
+    .select('status upvoteCount upvotes')
+    .lean();
 
   const reportCount = reports.length;
   const resolvedCount = reports.filter((r) => r.status === 'resolved').length;
-  const totalUpvotes = reports.reduce((sum, r) => sum + (r.upvotes?.length || 0), 0);
+  const totalUpvotes = reports.reduce(
+    (sum, r) => sum + (typeof r.upvoteCount === 'number' ? r.upvoteCount : r.upvotes?.length || 0),
+    0
+  );
   const maxUpvotes = reports.reduce(
-    (max, r) => Math.max(max, r.upvotes?.length || 0),
+    (max, r) =>
+      Math.max(max, typeof r.upvoteCount === 'number' ? r.upvoteCount : r.upvotes?.length || 0),
     0
   );
 
@@ -38,18 +44,27 @@ async function refreshUserBadges(userId) {
   }
 
   return {
-    points: user.points,
+    points: Math.max(0, user.points || 0),
     badges: user.badges,
     stats,
   };
 }
 
 /**
- * Award points to a user. Idempotency is the caller's responsibility.
+ * Award or deduct points safely (clamped to >= 0 on deductions).
+ * Idempotency is tracked via explicit ledger flags on Report documents.
  */
 async function awardPoints(userId, amount) {
   if (!userId || !amount) return;
-  await User.findByIdAndUpdate(userId, { $inc: { points: amount } });
+  if (amount > 0) {
+    await User.findByIdAndUpdate(userId, { $inc: { points: amount } });
+    return;
+  }
+  const user = await User.findById(userId).select('points');
+  if (!user) return;
+  const nextPoints = Math.max(0, (user.points || 0) + amount);
+  user.points = nextPoints;
+  await user.save();
 }
 
 module.exports = { refreshUserBadges, awardPoints, BADGE_RULES };

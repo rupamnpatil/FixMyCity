@@ -1,208 +1,164 @@
-import React, { useEffect, useState, useMemo } from 'react';
-import client from '../api/client';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  CATEGORIES, CATEGORY_EMOJI,
-  STATUSES, STATUS_LABELS, STATUS_COLORS, STATUS_BG,
-} from '../utils/categories';
+  Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, Pie, PieChart,
+  ResponsiveContainer, Tooltip, XAxis, YAxis,
+} from 'recharts';
+import { ChartNoAxesCombined, Clock3, Flag, Gauge, RefreshCw, ThumbsUp } from 'lucide-react';
+import { useReducedMotion } from 'framer-motion';
+import client from '../api/client';
+import SkeletonList from '../components/SkeletonList';
+import { CATEGORIES, STATUSES, STATUS_COLORS } from '../utils/categories';
+import { useLanguage } from '../context/LanguageContext';
+import useSocket from '../hooks/useSocket';
 
-export default function AnalyticsPage() {
-  const [reports, setReports] = useState([]);
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    (async () => {
-      try {
-        const res = await client.get('/reports');
-        setReports(res.data.reports || []);
-      } catch (err) { console.log(err.message); }
-      finally { setLoading(false); }
-    })();
-  }, []);
-
-  const analytics = useMemo(() => {
-    const byCategory = {};
-    const byStatus = {};
-    const byDay = {};
-
-    reports.forEach((r) => {
-      byCategory[r.category] = (byCategory[r.category] || 0) + 1;
-      byStatus[r.status] = (byStatus[r.status] || 0) + 1;
-      const day = new Date(r.createdAt).toISOString().split('T')[0];
-      byDay[day] = (byDay[day] || 0) + 1;
-    });
-
-    const resolved = reports.filter((r) => r.status === 'resolved');
-    let avgHours = 0;
-    if (resolved.length > 0) {
-      const totalMs = resolved.reduce((sum, r) => {
-        const resolvedAt = r.statusHistory?.find((s) => s.status === 'resolved')?.timestamp;
-        if (!resolvedAt) return sum;
-        return sum + (new Date(resolvedAt) - new Date(r.createdAt));
-      }, 0);
-      avgHours = (totalMs / resolved.length / (1000 * 60 * 60)).toFixed(1);
-    }
-
-    const last7 = [];
-    for (let i = 6; i >= 0; i--) {
-      const d = new Date();
-      d.setDate(d.getDate() - i);
-      const key = d.toISOString().split('T')[0];
-      last7.push({
-        day: d.toLocaleDateString('en-US', { weekday: 'short' }),
-        count: byDay[key] || 0,
-      });
-    }
-
-    const totalUpvotes = reports.reduce((s, r) => s + (r.upvotes?.length || 0), 0);
-    const resolutionRate = reports.length
-      ? ((resolved.length / reports.length) * 100).toFixed(0)
-      : 0;
-
-    return { byCategory, byStatus, avgHours, last7, totalUpvotes, resolutionRate };
-  }, [reports]);
-
-  if (loading) return <div className="p-6 text-sm text-slate-400">Loading analytics…</div>;
-
-  const maxDay = Math.max(...analytics.last7.map((d) => d.count), 1);
-  const maxCat = Math.max(...Object.values(analytics.byCategory), 1);
-
+function ChartPanel({ title, children, data }) {
   return (
-    <div className="h-full overflow-y-auto p-6">
-      <div className="max-w-6xl mx-auto">
-        <p className="text-[10px] font-extrabold text-teal-600 uppercase tracking-widest mb-1">
-          Insights
-        </p>
-        <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">
-          Analytics
-        </h1>
-        <p className="text-sm text-slate-500 mt-1 mb-8">
-          Overview of municipal performance and reporting trends.
-        </p>
-
-        {/* KPIs */}
-        <div className="grid grid-cols-4 gap-3 mb-8">
-          <KPI label="Total Reports" value={reports.length} accent="slate" />
-          <KPI label="Resolution Rate" value={`${analytics.resolutionRate}%`} accent="teal" />
-          <KPI label="Avg Resolution" value={`${analytics.avgHours}h`} accent="violet" />
-          <KPI label="Total Upvotes" value={analytics.totalUpvotes} accent="amber" />
-        </div>
-
-        <div className="grid grid-cols-2 gap-5">
-          {/* Category */}
-          <div className="bg-white rounded-xl border border-slate-200 p-6">
-            <h2 className="text-xs font-extrabold text-slate-900 uppercase tracking-widest mb-5">
-              Reports by Category
-            </h2>
-            {Object.keys(analytics.byCategory).length === 0 ? (
-              <p className="text-xs text-slate-400">No data yet.</p>
-            ) : (
-              CATEGORIES.map((c) => {
-                const count = analytics.byCategory[c.id] || 0;
-                if (count === 0) return null;
-                const pct = (count / maxCat) * 100;
-                return (
-                  <div key={c.id} className="mb-4">
-                    <div className="flex justify-between text-xs mb-1.5">
-                      <span className="font-bold text-slate-700 uppercase tracking-wider text-[10px]">
-                        {c.emoji} {c.label}
-                      </span>
-                      <span className="font-extrabold text-slate-900">{count}</span>
-                    </div>
-                    <div className="h-1.5 bg-slate-100 rounded-full overflow-hidden">
-                      <div
-                        className="h-full bg-slate-900 rounded-full transition-all"
-                        style={{ width: `${pct}%` }}
-                      />
-                    </div>
-                  </div>
-                );
-              })
-            )}
-          </div>
-
-          {/* Status */}
-          <div className="bg-white rounded-xl border border-slate-200 p-6">
-            <h2 className="text-xs font-extrabold text-slate-900 uppercase tracking-widest mb-5">
-              Reports by Status
-            </h2>
-            {Object.keys(analytics.byStatus).length === 0 ? (
-              <p className="text-xs text-slate-400">No data yet.</p>
-            ) : (
-              STATUSES.map((s) => {
-                const count = analytics.byStatus[s] || 0;
-                if (count === 0) return null;
-                return (
-                  <div key={s} className="mb-3 flex items-center gap-3">
-                    <div
-                      className="w-1 h-10 rounded"
-                      style={{ backgroundColor: STATUS_COLORS[s] }}
-                    />
-                    <div className="flex-1">
-                      <p className="font-bold text-slate-700 text-xs uppercase tracking-wider text-[10px]">
-                        {STATUS_LABELS[s]}
-                      </p>
-                      <p className="text-[10px] text-slate-400 font-semibold mt-0.5">
-                        {((count / reports.length) * 100).toFixed(0)}% of total
-                      </p>
-                    </div>
-                    <span className="text-xl font-extrabold text-slate-900 tracking-tight">
-                      {count}
-                    </span>
-                  </div>
-                );
-              })
-            )}
-          </div>
-
-          {/* Weekly */}
-          <div className="bg-white rounded-xl border border-slate-200 p-6 col-span-2">
-            <h2 className="text-xs font-extrabold text-slate-900 uppercase tracking-widest mb-5">
-              Reports — Last 7 Days
-            </h2>
-            <div className="flex items-end justify-between gap-3 h-44">
-              {analytics.last7.map((d, i) => {
-                const h = (d.count / maxDay) * 100;
-                return (
-                  <div key={i} className="flex-1 flex flex-col items-center justify-end gap-2">
-                    <span className="text-[10px] font-extrabold text-slate-700">
-                      {d.count}
-                    </span>
-                    <div
-                      className="w-full bg-slate-900 rounded-t-md transition-all"
-                      style={{ height: `${Math.max(h, 4)}%` }}
-                    />
-                    <span className="text-[10px] text-slate-400 font-bold uppercase tracking-widest">
-                      {d.day}
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        </div>
-
-        <div className="h-10" />
-      </div>
-    </div>
+    <section className="civic-panel min-w-0 p-4 sm:p-5">
+      <h2 className="text-lg font-bold text-slate-950">{title}</h2>
+      {data.some(({ count }) => count > 0) ? <>
+        <div className="mt-4 h-64" aria-hidden="true">{children}</div>
+        <details className="mt-3 rounded-lg bg-slate-50 px-3 py-2 text-sm">
+          <summary className="cursor-pointer font-semibold text-blue-800">View chart data</summary>
+          <dl className="mt-2 divide-y divide-slate-200">{data.map(({ label, count }) => (
+            <div key={label} className="flex justify-between gap-4 py-1"><dt>{label}</dt><dd className="font-mono">{count}</dd></div>
+          ))}</dl>
+        </details>
+      </> : <p className="py-16 text-center text-slate-600">No reports in this view yet.</p>}
+    </section>
   );
 }
 
-function KPI({ label, value, accent }) {
-  const accentClass = {
-    slate: 'text-slate-900',
-    teal: 'text-teal-600',
-    violet: 'text-violet-600',
-    amber: 'text-amber-600',
-  }[accent];
+export default function AnalyticsPage() {
+  const [analytics, setAnalytics] = useState(null);
+  const [refreshing, setRefreshing] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [updatedAt, setUpdatedAt] = useState(null);
+  const request = useRef(null);
+  const { t, getCategoryLabel, getStatusLabel } = useLanguage();
+  const reduced = useReducedMotion();
+  const load = useCallback(async () => {
+    if (request.current) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setRefreshing(true);
+    setLoadFailed(false);
+    try {
+      const res = await client.get('/reports/analytics', { signal: controller.signal });
+      if (controller.signal.aborted) return;
+      if (!res.data?.analytics) throw new Error('Missing analytics data');
+      setAnalytics(res.data.analytics);
+      setUpdatedAt(new Date());
+    } catch {
+      if (!controller.signal.aborted) setLoadFailed(true);
+    } finally {
+      if (request.current === controller) {
+        request.current = null;
+        setRefreshing(false);
+      }
+    }
+  }, []);
+  useEffect(() => {
+    void load();
+    return () => {
+      request.current?.abort();
+      request.current = null;
+    };
+  }, [load]);
+  useSocket(load, load, load, undefined, undefined, undefined, load);
 
+  const categories = CATEGORIES.map(({ id }) => ({ label: getCategoryLabel(id), count: analytics?.byCategory?.[id] || 0 }));
+  const lifecycle = STATUSES.map((id) => ({ label: getStatusLabel(id), count: analytics?.byStatus?.[id] || 0, color: STATUS_COLORS[id] }));
+  const priority = ['high', 'medium', 'low'].map((id, index) => ({ label: id[0].toUpperCase() + id.slice(1), count: analytics?.byPriority?.[id] || 0, color: ['#dc2626', '#d97706', '#1d4ed8'][index] }));
+  const week = (analytics?.last7 || []).map(({ date, day, count }) => ({ label: day || date, count }));
+  const metrics = analytics ? [
+    ['Total reports', analytics.totalReports, ChartNoAxesCombined],
+    ['Resolution rate', `${analytics.resolutionRate}%`, Gauge],
+    ['Average resolution time', `${analytics.avgHours} hr`, Clock3],
+    ['Total upvotes', analytics.totalUpvotes, ThumbsUp],
+    ['Flagged reports', analytics.flaggedCount, Flag],
+  ] : [];
   return (
-    <div className="bg-white rounded-xl border border-slate-200 p-5">
-      <p className={`text-3xl font-extrabold tracking-tight ${accentClass}`}>
-        {value}
-      </p>
-      <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mt-1">
-        {label}
-      </p>
-    </div>
+    <main className="h-full overflow-y-auto bg-slate-50 p-4 sm:p-6">
+      <div className="mx-auto max-w-7xl space-y-5">
+        <header className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h1 className="civic-page-heading">{t('nav.analytics')}</h1>
+            {updatedAt && <p className="mt-1 text-sm text-slate-600">Last updated at <time dateTime={updatedAt.toISOString()}>{updatedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time></p>}
+          </div>
+          <button type="button" onClick={load} disabled={refreshing} className="civic-button civic-button--secondary shrink-0 disabled:opacity-60">
+            <RefreshCw size={17} className={refreshing ? 'motion-safe:animate-spin' : ''} aria-hidden="true" />
+            {refreshing ? 'Refreshing…' : loadFailed ? 'Try again' : 'Refresh analytics'}
+          </button>
+        </header>
+        {loadFailed && (
+          <p role="alert" className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950">
+            {analytics ? 'Refresh failed. Showing the last stats loaded on this page.' : 'Couldn’t load GIS analytics. Try again in a moment.'}
+          </p>
+        )}
+        {!analytics && refreshing && <div aria-hidden="true"><SkeletonList count={4} heightClass="h-24" /></div>}
+        {analytics && <>
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+            {metrics.map(([label, value, Icon]) => (
+              <div key={label} className="civic-panel p-4">
+                <Icon size={19} className="text-blue-700" aria-hidden="true" />
+                <p className="mt-3 font-mono text-2xl font-bold">{value}</p>
+                <p className="text-sm text-slate-600">{label}</p>
+              </div>
+            ))}
+          </div>
+          <div className="grid gap-4 lg:grid-cols-2">
+            <ChartPanel title="Reports received over seven days" data={week}>
+              <ResponsiveContainer>
+                <AreaChart data={week}>
+                  <CartesianGrid strokeDasharray="4 4" vertical={false} />
+                  <XAxis dataKey="label" minTickGap={10} tick={{ fontSize: 12 }} />
+                  <YAxis allowDecimals={false} width={32} />
+                  <Tooltip />
+                  <Area type="monotone" dataKey="count" name="Reports" stroke="#176853" fill="#c0decf" isAnimationActive={!reduced} />
+                </AreaChart>
+              </ResponsiveContainer>
+            </ChartPanel>
+            <ChartPanel title="Reports by category" data={categories}>
+              <ResponsiveContainer>
+                <BarChart data={categories.filter(({ count }) => count > 0)} layout="vertical">
+                  <CartesianGrid strokeDasharray="4 4" horizontal={false} />
+                  <XAxis type="number" allowDecimals={false} />
+                  <YAxis type="category" dataKey="label" width={105} tick={{ fontSize: 12 }} />
+                  <Tooltip />
+                  <Bar dataKey="count" name="Reports" fill="#267861" radius={[0, 6, 6, 0]} isAnimationActive={!reduced} />
+                </BarChart>
+              </ResponsiveContainer>
+            </ChartPanel>
+            {[['Lifecycle status', lifecycle], ['Priority split', priority]].map(([title, rows]) => (
+              <ChartPanel key={title} title={title} data={rows}>
+                <ResponsiveContainer>
+                  <PieChart>
+                    <Pie data={rows.filter(({ count }) => count > 0)} dataKey="count" nameKey="label" innerRadius="54%" outerRadius="82%" isAnimationActive={!reduced}>
+                      {rows.filter(({ count }) => count > 0).map(({ label, color }) => <Cell key={label} fill={color || '#475569'} />)}
+                    </Pie>
+                    <Tooltip />
+                  </PieChart>
+                </ResponsiveContainer>
+              </ChartPanel>
+            ))}
+          </div>
+          <section className="rounded-2xl border border-slate-200 bg-white p-5">
+            <h2 className="text-lg font-bold">Ward performance</h2>
+            <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {(analytics.wardBreakdown || []).map((ward) => {
+                const rate = ward.total ? Math.round(100 * ward.resolved / ward.total) : 0;
+                return <article key={ward.id || ward.name} className="space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-4">
+                  <h3 className="font-bold">{ward.name}</h3>
+                  <p className="text-sm text-slate-600">{ward.department}</p>
+                  <progress aria-label={`${ward.name} resolution rate`} value={rate} max={100} className="block h-2 w-full accent-emerald-600" />
+                  <p className="text-sm text-slate-700">{ward.resolved} of {ward.total} resolved · {rate}%</p>
+                </article>;
+              })}
+            </div>
+            {!analytics.wardBreakdown?.length && <p className="text-slate-600">There are no ward statistics in this view.</p>}
+          </section>
+        </>}
+      </div>
+    </main>
   );
 }

@@ -1,10 +1,133 @@
+const mongoose = require('mongoose');
 const Report = require('../models/Report');
-const { uploadToCloudinary } = require('../config/cloudinary');
+const Authority = require('../models/Authority');
+const User = require('../models/User');
+const upload = require('../middleware/upload');
 const {
-  findAuthorityForLocation,
+  uploadToCloudinary,
+  deleteFromCloudinaryByUrl,
+} = require('../config/cloudinary');
+const {
+  resolveAuthorityForLocation,
   findDuplicateReport,
 } = require('../services/routingService');
 const { awardPoints, refreshUserBadges } = require('../services/gamificationService');
+const {
+  notifyReportStatusUpdated,
+  notifyOfficersNewReport,
+} = require('../services/notificationService');
+
+const uploadPhotoBuffer = async (file) => {
+  if (!file || !Buffer.isBuffer(file.buffer)) {
+    const err = new Error('Photo upload buffer is missing.');
+    err.statusCode = 400;
+    throw err;
+  }
+  if (!upload.validateImageBuffer(file.buffer)) {
+    const err = new Error('Only valid image files (JPEG, PNG, WebP, GIF, HEIC) are allowed.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const uploaded = await uploadToCloudinary(file.buffer);
+  return uploaded.secure_url;
+};
+
+const getUserWardId = (user) => {
+  if (!user?.authorityId) return null;
+  return String(user.authorityId._id || user.authorityId);
+};
+
+const fetchAdminPopulatedReport = (id) =>
+  Report.findById(id)
+    .populate('reporterId', 'name email phone isPhoneVerified isEmailVerified badges points')
+    .populate('authorityId', 'name department')
+    .populate('statusHistory.changedBy', 'name role')
+    .populate('statusHistory.actor', 'name role');
+
+/**
+ * Strip internal moderator flags, voter ObjectId arrays, and internal staff actor IDs
+ * before returning reports to public citizen endpoints or global citizen socket feeds.
+ */
+const sanitizeReportForPublic = (reportDoc, viewerId = null) => {
+  if (!reportDoc) return reportDoc;
+  const obj = typeof reportDoc.toObject === 'function' ? reportDoc.toObject() : { ...reportDoc };
+
+  const upvotesArr = Array.isArray(obj.upvotes) ? obj.upvotes : [];
+  const count = Math.max(
+    upvotesArr.length,
+    typeof obj.upvoteCount === 'number' && obj.upvoteCount >= 0 ? obj.upvoteCount : 0
+  );
+
+  obj.upvoteCount = count;
+  if (viewerId) {
+    obj.hasUpvoted = upvotesArr.some((u) => String(u._id || u) === String(viewerId));
+  }
+  delete obj.upvotes;
+  delete obj.flags;
+  delete obj.pointsAwardedOnCreate;
+  delete obj.resolvedPointsAwarded;
+
+  if (Array.isArray(obj.statusHistory)) {
+    obj.statusHistory = obj.statusHistory.map((h) => ({
+      _id: h._id,
+      status: h.status,
+      note: h.note || '',
+      timestamp: h.timestamp,
+    }));
+  }
+
+  if (Array.isArray(obj.corroborations)) {
+    obj.corroborations = obj.corroborations.map((c) => ({
+      _id: c._id,
+      description: c.description || '',
+      photoUrl: c.photoUrl || '',
+      createdAt: c.createdAt,
+    }));
+  }
+
+  if (obj.isReporterDeleted || !obj.reporterId) {
+    obj.reporterId = { _id: null, name: 'Deleted Citizen' };
+  } else {
+    const reporter = obj.reporterId;
+    obj.reporterId = {
+      _id: String(reporter._id || reporter),
+      name: reporter.name || 'Citizen',
+      isEmailVerified: Boolean(reporter.isEmailVerified),
+      isPhoneVerified: Boolean(reporter.isPhoneVerified),
+      badges: reporter.badges,
+      points: reporter.points,
+    };
+  }
+
+  return obj;
+};
+
+const emitReportEvent = (req, eventName, reportDoc) => {
+  const io = req.app.get('io');
+  if (!io || !reportDoc) return;
+  const wardId = reportDoc.authorityId?._id || reportDoc.authorityId;
+  const publicPayload = sanitizeReportForPublic(reportDoc);
+
+  io.to('admins:global').emit(eventName, reportDoc);
+  if (wardId) {
+    io.to(`admins:ward:${wardId}`).emit(eventName, reportDoc);
+  }
+  io.to('citizens').emit(eventName, publicPayload);
+};
+
+const assertAdminWardAccess = (req, report) => {
+  const userWardId = getUserWardId(req.user);
+  const reportWardId = report.authorityId?._id || report.authorityId;
+  if (
+    req.user?.role === 'admin' &&
+    userWardId &&
+    String(reportWardId || '') !== userWardId
+  ) {
+    return false;
+  }
+  return true;
+};
 
 const CATEGORY_PRIORITY = {
   pothole: 'high',
@@ -19,251 +142,1026 @@ const CATEGORY_PRIORITY = {
   other: 'low',
 };
 
+const VALID_CATEGORIES = Object.keys(CATEGORY_PRIORITY);
+const VALID_STATUSES = ['submitted', 'assigned', 'in_progress', 'resolved', 'rejected'];
+
+exports.sanitizeReportForPublic = sanitizeReportForPublic;
+
 exports.createReport = async (req, res) => {
+  if (!req.user.isEmailVerified && !req.user.isPhoneVerified) {
+    return res.status(403).json({
+      success: false,
+      message: 'Please verify your email address before submitting a civic report.',
+    });
+  }
+
   const { category, description, lng, lat, address } = req.body;
 
   if (!req.file) return res.status(400).json({ success: false, message: 'Photo is required' });
-  if (!category || !description || !lng || !lat)
+  if (!category || !description || lng === undefined || lat === undefined) {
     return res.status(400).json({ success: false, message: 'Missing required fields' });
+  }
+  if (!VALID_CATEGORIES.includes(category)) {
+    return res.status(400).json({ success: false, message: 'Invalid report category' });
+  }
 
   const lngNum = parseFloat(lng);
   const latNum = parseFloat(lat);
+  if (
+    Number.isNaN(lngNum) ||
+    Number.isNaN(latNum) ||
+    lngNum < -180 ||
+    lngNum > 180 ||
+    latNum < -90 ||
+    latNum > 90
+  ) {
+    return res.status(400).json({ success: false, message: 'Valid GPS coordinates are required.' });
+  }
 
-  // 1. Proximity-based duplicate check within 15 meters
-  const duplicate = await findDuplicateReport(Report, lngNum, latNum, category, 15);
+  const cleanDesc = String(description).trim().slice(0, 500);
+  if (!cleanDesc) {
+    return res.status(400).json({ success: false, message: 'Description cannot be empty.' });
+  }
+
+  const { authority, department, reason } = await resolveAuthorityForLocation(lngNum, latNum, category);
+  // Retain evidence on both new tickets and reports merged within the same queue.
+  const photoUrl = await uploadPhotoBuffer(req.file);
+  const duplicate = await findDuplicateReport(Report, lngNum, latNum, category, 50, authority?._id || null);
 
   if (duplicate) {
-    // Merge into existing report as an upvote (avoids redundant image upload to Cloudinary)
-    const hasUpvoted = duplicate.upvotes.some((u) => String(u) === String(req.user._id));
-    if (!hasUpvoted) {
-      duplicate.upvotes.push(req.user._id);
-      await duplicate.save();
-      // Award 5 points to the original reporter
-      await awardPoints(duplicate.reporterId, 5);
-      await refreshUserBadges(duplicate.reporterId);
+    const isSelfReport =
+      duplicate.reporterId && String(duplicate.reporterId) === String(req.user._id);
+
+    const updateOps = {
+      $push: {
+        corroborations: {
+          userId: req.user._id,
+          description: cleanDesc,
+          photoUrl,
+          createdAt: new Date(),
+        },
+      },
+    };
+
+    let awardedUpvote = false;
+    if (!isSelfReport) {
+      const votedDoc = await Report.findOneAndUpdate(
+        { _id: duplicate._id, upvotes: { $ne: req.user._id } },
+        {
+          $addToSet: { upvotes: req.user._id },
+          $inc: { upvoteCount: 1 },
+          ...updateOps,
+        },
+        { new: true }
+      );
+      if (votedDoc) {
+        awardedUpvote = true;
+        if (votedDoc.reporterId) {
+          await awardPoints(votedDoc.reporterId, 5);
+          await refreshUserBadges(votedDoc.reporterId);
+        }
+      } else {
+        await Report.findByIdAndUpdate(duplicate._id, updateOps);
+      }
+    } else {
+      await Report.findByIdAndUpdate(duplicate._id, updateOps);
     }
 
-    const populatedDup = await Report.findById(duplicate._id)
-      .populate('reporterId', 'name email badges points')
-      .populate('authorityId', 'name department');
-
-    const io = req.app.get('io');
-    if (io) {
-      io.to('admins').emit('report:updated', populatedDup || duplicate);
-      io.emit('report:updated', populatedDup || duplicate);
-      io.to(`user:${duplicate.reporterId}`).emit('report:updated', populatedDup || duplicate);
-    }
+    const populatedDup = await fetchAdminPopulatedReport(duplicate._id);
+    emitReportEvent(req, 'report:updated', populatedDup || duplicate);
 
     return res.status(200).json({
       success: true,
       merged: true,
-      message: 'Similar report found — your upvote was added.',
-      report: populatedDup || duplicate,
+      message: awardedUpvote
+        ? 'Similar report found nearby — your photo and upvote were added.'
+        : 'Similar report found nearby — your evidence photo and note were added.',
+      report: sanitizeReportForPublic(populatedDup || duplicate, req.user._id),
     });
   }
 
-  // 2. Only upload image to Cloudinary if it's confirmed to be a new report
-  let photoUrl = '';
-  try {
-    const uploaded = await uploadToCloudinary(req.file.buffer);
-    photoUrl = uploaded.secure_url;
-  } catch (cloudErr) {
-    console.warn('⚠️ Cloudinary upload failed, using data URI fallback:', cloudErr.message);
-    const mime = req.file.mimetype || 'image/jpeg';
-    photoUrl = 'data:' + mime + ';base64,' + req.file.buffer.toString('base64');
-  }
-
-  // 3. Auto-route to municipal authority zone using GeoJSON point-in-polygon
-  const authority = await findAuthorityForLocation(lngNum, latNum);
+  const routingNote = authority
+    ? `Auto-routed to ${authority.name} (${authority.department})${reason === 'general_fallback' ? ` for ${department} intake` : ''}`
+    : reason === 'no_department'
+      ? `Awaiting manual routing. No ${department} or General coverage at this location.`
+      : 'Awaiting manual routing. The location is outside configured service boundaries.';
 
   const report = await Report.create({
     reporterId: req.user._id,
     category,
-    description,
+    description: cleanDesc,
     photoUrl,
     location: { type: 'Point', coordinates: [lngNum, latNum] },
-    address: address || '',
+    address: address ? String(address).trim().slice(0, 250) : '',
     authorityId: authority?._id || null,
     status: authority ? 'assigned' : 'submitted',
     priority: CATEGORY_PRIORITY[category] || 'medium',
+    pointsAwardedOnCreate: true,
     statusHistory: [
       {
         status: authority ? 'assigned' : 'submitted',
         changedBy: req.user._id,
         actor: req.user._id,
-        note: authority
-          ? `Auto-routed to ${authority.name} (${authority.department})`
-          : 'Awaiting manual routing',
+        note: routingNote,
       },
     ],
   });
 
-  // Award 10 points to reporter + refresh badges
   await awardPoints(req.user._id, 10);
   await refreshUserBadges(req.user._id);
 
-  // Fetch fully populated report for real-time delivery
-  const populatedReport = await Report.findById(report._id)
-    .populate('reporterId', 'name email badges points')
-    .populate('authorityId', 'name department');
+  const populatedReport = await fetchAdminPopulatedReport(report._id);
+  emitReportEvent(req, 'report:new', populatedReport || report);
+  notifyOfficersNewReport({ io: req.app.get('io'), report, authority });
 
-  const io = req.app.get('io');
-  if (io) {
-    io.to('admins').emit('report:new', populatedReport || report);
-    io.emit('report:new', populatedReport || report);
-  }
-
-  res.status(201).json({ success: true, report: populatedReport || report });
+  res.status(201).json({
+    success: true,
+    report: sanitizeReportForPublic(populatedReport || report, req.user._id),
+  });
 };
 
 exports.getNearbyReports = async (req, res) => {
-  const { lat, lng, radius = 5000 } = req.query;
-  if (!lat || !lng) return res.status(400).json({ success: false, message: 'lat/lng required' });
+  const { lat, lng, radius = 5000, category, activeOnly } = req.query;
+  const latNum = Number(lat);
+  const lngNum = Number(lng);
+  if (typeof lat !== 'string' || typeof lng !== 'string' || !lat.trim() || !lng.trim() ||
+      !Number.isFinite(latNum) || !Number.isFinite(lngNum) || Math.abs(latNum) > 90 || Math.abs(lngNum) > 180) {
+    return res.status(400).json({ success: false, message: 'Valid latitude and longitude are required.' });
+  }
 
-  const reports = await Report.find({
+  const query = {
     location: {
       $near: {
-        $geometry: { type: 'Point', coordinates: [parseFloat(lng), parseFloat(lat)] },
-        $maxDistance: parseInt(radius),
+        $geometry: { type: 'Point', coordinates: [lngNum, latNum] },
+        $maxDistance: Math.min(parseInt(radius, 10) || 5000, 50000),
       },
     },
-  })
-    .populate('reporterId', 'name')
+  };
+  if (category && VALID_CATEGORIES.includes(category)) {
+    query.category = category;
+  }
+  if (activeOnly === 'true') {
+    query.status = { $in: ['submitted', 'assigned', 'in_progress'] };
+    if (query.category) {
+      const { authority } = await resolveAuthorityForLocation(lngNum, latNum, query.category);
+      query.authorityId = authority?._id || null;
+    }
+  }
+
+  const reports = await Report.find(query)
+    .populate('reporterId', 'name isEmailVerified isPhoneVerified')
+    .populate('authorityId', 'name department')
     .limit(200);
 
-  res.json({ success: true, count: reports.length, reports });
+  const sanitized = reports.map((r) => sanitizeReportForPublic(r, req.user?._id));
+  res.json({ success: true, count: sanitized.length, reports: sanitized });
 };
 
-/**
- * Community feed — all recent reports from everyone.
- */
 exports.getFeed = async (req, res) => {
-  const { category, sort = 'recent', limit = 50 } = req.query;
+  const { category, sort = 'recent', limit = 60, page = 1 } = req.query;
+  if (category && !VALID_CATEGORIES.includes(category)) {
+    return res.status(400).json({ success: false, message: 'Invalid report category.' });
+  }
 
   const filter = {};
   if (category) filter.category = category;
 
-  let reports = await Report.find(filter)
-    .populate('reporterId', 'name badges points')
-    .populate('authorityId', 'name department')
-    .sort({ createdAt: -1 })
-    .limit(parseInt(limit));
+  const limitNum = Math.min(Math.max(parseInt(limit, 10) || 60, 1), 150);
+  const pageNum = Math.max(parseInt(page, 10) || 1, 1);
+  const skipNum = (pageNum - 1) * limitNum;
 
+  let docs;
   if (sort === 'popular') {
-    reports = reports.sort(
-      (a, b) => (b.upvotes?.length || 0) - (a.upvotes?.length || 0)
-    );
+    const idRows = await Report.aggregate([
+      { $match: filter },
+      {
+        $addFields: {
+          computedUpvotes: {
+            $max: [
+              { $ifNull: ['$upvoteCount', 0] },
+              { $size: { $ifNull: ['$upvotes', []] } },
+            ],
+          },
+        },
+      },
+      { $sort: { computedUpvotes: -1, createdAt: -1 } },
+      { $skip: skipNum },
+      { $limit: limitNum },
+      { $project: { _id: 1 } },
+    ]);
+
+    const ids = idRows.map((d) => d._id);
+    if (ids.length === 0) {
+      docs = [];
+    } else {
+      const unordered = await Report.find({ _id: { $in: ids } })
+        .populate('reporterId', 'name badges points isEmailVerified isPhoneVerified')
+        .populate('authorityId', 'name department');
+      const mapById = new Map(unordered.map((d) => [String(d._id), d]));
+      docs = ids.map((id) => mapById.get(String(id))).filter(Boolean);
+    }
+  } else {
+    docs = await Report.find(filter)
+      .populate('reporterId', 'name badges points isEmailVerified isPhoneVerified')
+      .populate('authorityId', 'name department')
+      .sort({ createdAt: -1 })
+      .skip(skipNum)
+      .limit(limitNum);
   }
 
-  res.json({ success: true, count: reports.length, reports });
+  const sanitized = docs.map((r) => sanitizeReportForPublic(r, req.user?._id));
+  res.json({ success: true, count: sanitized.length, page: pageNum, reports: sanitized });
 };
 
 exports.getMyReports = async (req, res) => {
-  const reports = await Report.find({ reporterId: req.user._id }).sort('-createdAt');
-  res.json({ success: true, count: reports.length, reports });
+  const reports = await Report.find({ reporterId: req.user._id })
+    .populate('authorityId', 'name department')
+    .sort('-createdAt');
+  const sanitized = reports.map((r) => sanitizeReportForPublic(r, req.user._id));
+  res.json({ success: true, count: sanitized.length, reports: sanitized });
 };
 
 exports.getAllReports = async (req, res) => {
-  const { status, category, authorityId } = req.query;
+  const { status, category, authorityId, flagged, overdue, q, sort, page = 1, limit = 100 } = req.query;
+  if (status && !VALID_STATUSES.includes(status)) {
+    return res.status(400).json({ success: false, message: 'Invalid report status.' });
+  }
+  if (category && !VALID_CATEGORIES.includes(category)) {
+    return res.status(400).json({ success: false, message: 'Invalid report category.' });
+  }
   const filter = {};
   if (status) filter.status = status;
   if (category) filter.category = category;
-  if (authorityId) filter.authorityId = authorityId;
+  if (flagged === 'true') {
+    filter['flags.0'] = { $exists: true };
+  }
+  if (overdue === 'true') {
+    filter.status = status ? { $eq: status, $nin: ['resolved', 'rejected'] } : { $nin: ['resolved', 'rejected'] };
+    filter.createdAt = { $lt: new Date(Date.now() - 72 * 3600000) };
+  }
 
-  // Municipal admin dashboard sees ALL reports (including pending/unassigned)
-  const reports = await Report.find(filter)
-    .populate('reporterId', 'name email')
-    .populate('authorityId', 'name department')
-    .sort('-createdAt')
-    .limit(500);
+  const userWardId = getUserWardId(req.user);
+  if (userWardId) {
+    filter.authorityId = userWardId;
+  } else if (authorityId) {
+    if (authorityId !== 'unassigned' && !mongoose.Types.ObjectId.isValid(authorityId)) {
+      return res.status(400).json({ success: false, message: 'Invalid authority ID.' });
+    }
+    filter.authorityId = authorityId === 'unassigned' ? null : authorityId;
+  }
+  const term = typeof q === 'string' ? q.trim().slice(0, 80) : '';
+  if (term) {
+    const matcher = new RegExp(term.replace(/[$.*+?^{}()|[\]\\]/g, '\\$&'), 'i');
+    const [reporters, wards] = await Promise.all([
+      User.find({ $or: [{ name: matcher }, { phone: matcher }] }).distinct('_id'),
+      Authority.find({ name: matcher }).distinct('_id'),
+    ]);
+    filter.$or = [
+      { description: matcher }, { address: matcher }, { category: matcher },
+      { reporterId: { $in: reporters } }, { authorityId: { $in: wards } },
+      { $expr: { $regexMatch: { input: { $toString: '$_id' }, regex: matcher } } },
+    ];
+  }
 
-  res.json({ success: true, count: reports.length, reports });
+  const pageNum = Math.max(1, parseInt(page, 10) || 1);
+  const limitNum = Math.min(1000, Math.max(1, parseInt(limit, 10) || 100));
+
+  const ordering = sort === 'oldest' ? { createdAt: 1, _id: 1 }
+    : sort === 'upvotes' ? { upvoteCount: -1, createdAt: -1, _id: -1 }
+    : { createdAt: -1, _id: -1 };
+  const loadReports = async () => {
+    let query = Report.find(filter).sort(ordering).skip((pageNum - 1) * limitNum).limit(limitNum);
+    let ids = null;
+    if (sort === 'priority') {
+      const conditions = Report.find(filter).cast(Report);
+      ids = (await Report.aggregate([
+        { $match: conditions },
+        { $addFields: { rank: { $switch: { branches: [
+          { case: { $eq: ['$priority', 'high'] }, then: 3 },
+          { case: { $eq: ['$priority', 'low'] }, then: 1 },
+        ], default: 2 } } } },
+        { $sort: { rank: -1, createdAt: -1, _id: -1 } },
+        { $skip: (pageNum - 1) * limitNum }, { $limit: limitNum }, { $project: { _id: 1 } },
+      ])).map((row) => row._id);
+      query = Report.find({ _id: { $in: ids } });
+    }
+    const records = await query
+      .populate('reporterId', 'name email phone isPhoneVerified isEmailVerified')
+      .populate('authorityId', 'name department')
+      .populate('statusHistory.changedBy', 'name role')
+      .populate('statusHistory.actor', 'name role');
+    if (!ids) return records;
+    const byId = new Map(records.map((report) => [String(report._id), report]));
+    return ids.map((id) => byId.get(String(id))).filter(Boolean);
+  };
+  const [reports, totalCount] = await Promise.all([loadReports(), Report.countDocuments(filter)]);
+
+  res.json({
+    success: true,
+    count: reports.length,
+    totalCount,
+    page: pageNum,
+    totalPages: Math.max(1, Math.ceil(totalCount / limitNum)),
+    reports,
+  });
+};
+
+/**
+ * GET /api/reports/analytics (Admin only — executed natively via MongoDB $facet aggregation)
+ */
+exports.getReportAnalytics = async (req, res) => {
+  const matchFilter = {};
+  const userWardId = getUserWardId(req.user);
+  if (userWardId) {
+    matchFilter.authorityId = new mongoose.Types.ObjectId(userWardId);
+  }
+
+  const authFilter = userWardId ? { _id: userWardId } : {};
+  const overdueCutoff = new Date(Date.now() - 72 * 60 * 60 * 1000);
+  const isOpenReport = { $not: [{ $in: ['$status', ['resolved', 'rejected']] }] };
+  const sevenDaysAgo = new Date();
+  sevenDaysAgo.setHours(0, 0, 0, 0);
+  sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 6);
+
+  const [aggResults, authorities] = await Promise.all([
+    Report.aggregate([
+      { $match: matchFilter },
+      {
+        $facet: {
+          overview: [
+            {
+              $group: {
+                _id: null,
+                totalReports: { $sum: 1 },
+                totalUpvotes: {
+                  $sum: {
+                    $max: [
+                      { $ifNull: ['$upvoteCount', 0] },
+                      { $size: { $ifNull: ['$upvotes', []] } },
+                    ],
+                  },
+                },
+                flaggedCount: {
+                  $sum: {
+                    $cond: [{ $gt: [{ $size: { $ifNull: ['$flags', []] } }, 0] }, 1, 0],
+                  },
+                },
+                overdueCount: {
+                  $sum: {
+                    $cond: [
+                      {
+                        $and: [
+                          isOpenReport,
+                          { $lte: ['$createdAt', overdueCutoff] },
+                        ],
+                      },
+                      1,
+                      0,
+                    ],
+                  },
+                },
+              },
+            },
+          ],
+          byCategory: [{ $group: { _id: '$category', count: { $sum: 1 } } }],
+          byStatus: [{ $group: { _id: '$status', count: { $sum: 1 } } }],
+          byPriority: [{ $group: { _id: '$priority', count: { $sum: 1 } } }],
+          last7Days: [
+            { $match: { createdAt: { $gte: sevenDaysAgo } } },
+            {
+              $group: {
+                _id: { $dateToString: { format: '%Y-%m-%d', date: '$createdAt' } },
+                count: { $sum: 1 },
+              },
+            },
+          ],
+          resolutionTiming: [
+            { $match: { status: 'resolved', resolvedAt: { $ne: null } } },
+            {
+              $project: {
+                durationMs: { $subtract: ['$resolvedAt', '$createdAt'] },
+              },
+            },
+            { $match: { durationMs: { $gte: 0 } } },
+            {
+              $group: {
+                _id: null,
+                totalMs: { $sum: '$durationMs' },
+                count: { $sum: 1 },
+              },
+            },
+          ],
+          byWard: [
+            {
+              $group: {
+                _id: '$authorityId',
+                total: { $sum: 1 },
+                resolved: { $sum: { $cond: [{ $eq: ['$status', 'resolved'] }, 1, 0] } },
+                open: {
+                  $sum: {
+                    $cond: [isOpenReport, 1, 0],
+                  },
+                },
+              },
+            },
+          ],
+        },
+      },
+    ]),
+    Authority.find(authFilter).select('name department').lean(),
+  ]);
+
+  const facet = aggResults[0] || {};
+  const overview = facet.overview?.[0] || {
+    totalReports: 0,
+    totalUpvotes: 0,
+    flaggedCount: 0,
+    overdueCount: 0,
+  };
+
+  const toMapObj = (arr, initial = {}) => {
+    const out = { ...initial };
+    (arr || []).forEach((item) => {
+      if (item._id) out[item._id] = item.count;
+    });
+    return out;
+  };
+
+  const byCategory = toMapObj(facet.byCategory);
+  const byStatus = toMapObj(facet.byStatus);
+  const byPriority = toMapObj(facet.byPriority, { high: 0, medium: 0, low: 0 });
+  const dayCounts = toMapObj(facet.last7Days);
+
+  const last7 = [];
+  for (let i = 6; i >= 0; i -= 1) {
+    const d = new Date();
+    d.setDate(d.getDate() - i);
+    const key = d.toISOString().split('T')[0];
+    last7.push({
+      day: d.toLocaleDateString('en-US', { weekday: 'short' }),
+      count: dayCounts[key] || 0,
+    });
+  }
+
+  const timing = facet.resolutionTiming?.[0];
+  const avgHours =
+    timing && timing.count > 0
+      ? (timing.totalMs / timing.count / (1000 * 60 * 60)).toFixed(1)
+      : '0.0';
+
+  const resolvedTotal = byStatus.resolved || 0;
+  const resolutionRate = overview.totalReports
+    ? Math.round((resolvedTotal / overview.totalReports) * 100)
+    : 0;
+
+  const wardMap = new Map();
+  authorities.forEach((a) => {
+    wardMap.set(String(a._id), {
+      id: String(a._id),
+      name: a.name,
+      department: a.department,
+      total: 0,
+      resolved: 0,
+      open: 0,
+    });
+  });
+
+  if (!userWardId) {
+    wardMap.set('unassigned', {
+      id: 'unassigned',
+      name: 'Unassigned Queue',
+      department: 'Manual Review',
+      total: 0,
+      resolved: 0,
+      open: 0,
+    });
+  }
+
+  (facet.byWard || []).forEach((w) => {
+    const key = w._id ? String(w._id) : 'unassigned';
+    const existing = wardMap.get(key) || {
+      id: key,
+      name: 'Other Zone',
+      department: 'General',
+      total: 0,
+      resolved: 0,
+      open: 0,
+    };
+    existing.total = w.total;
+    existing.resolved = w.resolved;
+    existing.open = w.open;
+    wardMap.set(key, existing);
+  });
+
+  const wardBreakdown = Array.from(wardMap.values())
+    .filter((w) => w.total > 0 || w.id !== 'unassigned')
+    .sort((a, b) => b.total - a.total);
+
+  res.json({
+    success: true,
+    analytics: {
+      totalReports: overview.totalReports,
+      totalUpvotes: overview.totalUpvotes,
+      flaggedCount: overview.flaggedCount,
+      overdueCount: overview.overdueCount,
+      resolutionRate,
+      avgHours,
+      byCategory,
+      byStatus,
+      byPriority,
+      last7,
+      wardBreakdown,
+    },
+  });
 };
 
 exports.updateStatus = async (req, res) => {
   const { status, note } = req.body;
-  const allowed = ['assigned', 'in_progress', 'resolved', 'rejected'];
-  if (!allowed.includes(status))
+  const allowed = ['submitted', 'assigned', 'in_progress', 'resolved', 'rejected'];
+  if (!allowed.includes(status)) {
     return res.status(400).json({ success: false, message: 'Invalid status' });
+  }
 
   const report = await Report.findById(req.params.id);
   if (!report) return res.status(404).json({ success: false, message: 'Report not found' });
 
+  if (!assertAdminWardAccess(req, report)) {
+    return res.status(403).json({
+      success: false,
+      message: 'This grievance belongs to a different municipal ward.',
+    });
+  }
+
+  const cleanNote = String(note || '').trim();
+  if (cleanNote.length < 5) {
+    return res.status(400).json({
+      success: false,
+      message: status === 'resolved' ? 'A resolution note (minimum 5 characters) is required when resolving a report.' : 'Enter an officer note of at least five characters.',
+    });
+  }
+  if (status === 'resolved') {
+    if (!req.file) {
+      return res.status(400).json({
+        success: false,
+        message: 'A proof photo is required before marking a report as resolved.',
+      });
+    }
+  }
+
   const previousStatus = report.status;
   report.status = status;
+
+  if (req.file) {
+    report.resolvedPhotoUrl = await uploadPhotoBuffer(req.file);
+  }
+  if (status === 'resolved' && !report.resolvedAt) {
+    report.resolvedAt = new Date();
+  }
+
   report.statusHistory.push({
     status,
     changedBy: req.user._id,
     actor: req.user._id,
-    note: note || '',
+    note: cleanNote,
   });
+
+  // Idempotent resolution reward: reopen -> re-resolve cannot re-award +20 points
+  const shouldAwardResolvePoints =
+    status === 'resolved' &&
+    previousStatus !== 'resolved' &&
+    !report.resolvedPointsAwarded &&
+    Boolean(report.reporterId);
+
+  if (shouldAwardResolvePoints) {
+    report.resolvedPointsAwarded = true;
+  }
+
   await report.save();
 
-  // Award 20 points when transitioning to resolved (only once)
-  if (status === 'resolved' && previousStatus !== 'resolved') {
+  if (shouldAwardResolvePoints) {
     await awardPoints(report.reporterId, 20);
     await refreshUserBadges(report.reporterId);
   }
 
-  const updatedReport = await Report.findById(report._id)
-    .populate('reporterId', 'name email badges points')
-    .populate('authorityId', 'name department')
-    .populate('statusHistory.changedBy', 'name role')
-    .populate('statusHistory.actor', 'name role');
+  if (status !== previousStatus && report.reporterId) {
+    notifyReportStatusUpdated({
+      io: req.app.get('io'),
+      report,
+      note: cleanNote,
+    });
+  }
 
-  const io = req.app.get('io');
-  if (io) {
-    io.to(`user:${report.reporterId}`).emit('report:updated', updatedReport || report);
-    io.to('admins').emit('report:updated', updatedReport || report);
-    io.emit('report:updated', updatedReport || report);
+  const updatedReport = await fetchAdminPopulatedReport(report._id);
+  emitReportEvent(req, 'report:updated', updatedReport || report);
+
+  res.json({ success: true, report: updatedReport || report });
+};
+
+/**
+ * PATCH /api/reports/:id (Citizen owner edits own submitted ticket)
+ */
+exports.editMyReport = async (req, res) => {
+  const report = await Report.findById(req.params.id);
+  if (!report) return res.status(404).json({ success: false, message: 'Report not found' });
+
+  if (String(report.reporterId) !== String(req.user._id)) {
+    return res.status(403).json({ success: false, message: 'Forbidden' });
+  }
+  if (report.status !== 'submitted') {
+    return res.status(400).json({
+      success: false,
+      message: 'Only unassigned reports in Submitted status can be edited.',
+    });
+  }
+
+  const { category, description, address } = req.body;
+  if (category !== undefined) {
+    if (!VALID_CATEGORIES.includes(category)) {
+      return res.status(400).json({ success: false, message: 'Invalid category.' });
+    }
+    report.category = category;
+    report.priority = CATEGORY_PRIORITY[category] || 'medium';
+  }
+  if (description !== undefined) {
+    const cleanDesc = String(description).trim();
+    if (!cleanDesc) {
+      return res.status(400).json({ success: false, message: 'Description cannot be empty.' });
+    }
+    report.description = cleanDesc.slice(0, 500);
+  }
+  if (address !== undefined) {
+    report.address = String(address).trim().slice(0, 250);
+  }
+
+  await report.save();
+  const updatedReport = await fetchAdminPopulatedReport(report._id);
+  emitReportEvent(req, 'report:updated', updatedReport || report);
+
+  res.json({
+    success: true,
+    report: sanitizeReportForPublic(updatedReport || report, req.user._id),
+  });
+};
+
+/**
+ * POST /api/reports/:id/reopen (Citizen owner reopens a resolved ticket if work is incomplete)
+ */
+exports.reopenReport = async (req, res) => {
+  const report = await Report.findById(req.params.id);
+  if (!report) return res.status(404).json({ success: false, message: 'Report not found' });
+
+  if (String(report.reporterId) !== String(req.user._id)) {
+    return res
+      .status(403)
+      .json({ success: false, message: 'Only the reporter can reopen this ticket.' });
+  }
+  if (report.status !== 'resolved') {
+    return res.status(400).json({
+      success: false,
+      message: 'Only resolved tickets can be reopened.',
+    });
+  }
+
+  const reason = String(req.body?.reason || 'Citizen reported issue still unresolved')
+    .trim()
+    .slice(0, 250);
+  report.status = report.authorityId ? 'assigned' : 'submitted';
+  report.resolvedAt = null;
+  report.statusHistory.push({
+    status: report.status,
+    changedBy: req.user._id,
+    actor: req.user._id,
+    note: `Reopened by citizen: ${reason}`,
+  });
+  await report.save();
+
+  const updatedReport = await fetchAdminPopulatedReport(report._id);
+  emitReportEvent(req, 'report:updated', updatedReport || report);
+
+  res.json({
+    success: true,
+    report: sanitizeReportForPublic(updatedReport || report, req.user._id),
+  });
+};
+
+/**
+ * PATCH /api/reports/:id/manage (Admin only)
+ */
+exports.manageReport = async (req, res) => {
+  const { authorityId, priority, note } = req.body;
+  const report = await Report.findById(req.params.id);
+  if (!report) return res.status(404).json({ success: false, message: 'Report not found' });
+
+  if (!assertAdminWardAccess(req, report)) {
+    return res.status(403).json({
+      success: false,
+      message: 'This grievance belongs to a different municipal ward.',
+    });
+  }
+
+  const changes = [];
+  const previousAuthorityId = String(report.authorityId || '');
+  let nextAuthority = null;
+
+  if (authorityId !== undefined) {
+    if (getUserWardId(req.user)) {
+      return res.status(403).json({ success: false, message: 'Only a super admin can reassign wards.' });
+    }
+    if (!authorityId) {
+      report.authorityId = null;
+      changes.push('Unassigned from municipal zone');
+    } else {
+      if (!mongoose.Types.ObjectId.isValid(authorityId)) {
+        return res.status(400).json({ success: false, message: 'Invalid authority ID' });
+      }
+      const zone = await Authority.findById(authorityId);
+      if (!zone) {
+        return res.status(404).json({ success: false, message: 'Municipal zone not found' });
+      }
+      nextAuthority = zone;
+      report.authorityId = zone._id;
+      if (report.status === 'submitted') {
+        report.status = 'assigned';
+      }
+      changes.push(`Reassigned to ${zone.name} (${zone.department})`);
+    }
+  }
+
+  if (priority !== undefined) {
+    if (!['low', 'medium', 'high'].includes(priority)) {
+      return res.status(400).json({ success: false, message: 'Invalid priority' });
+    }
+    report.priority = priority;
+    changes.push(`Priority set to ${priority.toUpperCase()}`);
+  }
+
+  if (changes.length > 0) {
+    report.statusHistory.push({
+      status: report.status,
+      changedBy: req.user._id,
+      actor: req.user._id,
+      note: note ? `${changes.join(' • ')} — ${note}` : changes.join(' • '),
+    });
+    await report.save();
+  }
+
+  const updatedReport = await fetchAdminPopulatedReport(report._id);
+  emitReportEvent(req, 'report:updated', updatedReport || report);
+  if (previousAuthorityId !== String(report.authorityId || '')) {
+    const io = req.app.get('io');
+    if (previousAuthorityId) io?.to(`admins:ward:${previousAuthorityId}`).emit('report:deleted', { id: String(report._id) });
+    notifyOfficersNewReport({ io, report, authority: nextAuthority });
   }
 
   res.json({ success: true, report: updatedReport || report });
 };
 
+/**
+ * POST /api/reports/:id/upvote
+ * Atomic vote toggle preventing self-upvotes, vote races, and heavy populate broadcasts.
+ */
 exports.upvoteReport = async (req, res) => {
-  const report = await Report.findById(req.params.id);
-  if (!report) return res.status(404).json({ success: false, message: 'Not found' });
+  const meta = await Report.findById(req.params.id).select('reporterId authorityId');
+  if (!meta) return res.status(404).json({ success: false, message: 'Not found' });
 
-  const alreadyUpvoted = report.upvotes.some(
-    (u) => String(u) === String(req.user._id)
+  if (meta.reporterId && String(meta.reporterId) === String(req.user._id)) {
+    return res.status(400).json({
+      success: false,
+      message: 'You cannot upvote your own report.',
+    });
+  }
+
+  let upvoted = false;
+  let updated = await Report.findOneAndUpdate(
+    { _id: req.params.id, upvotes: { $ne: req.user._id } },
+    { $addToSet: { upvotes: req.user._id } },
+    {
+      returnDocument: 'after',
+      projection: { upvoteCount: 1, upvotes: 1, authorityId: 1, reporterId: 1 },
+    }
   );
 
-  if (!alreadyUpvoted) {
-    report.upvotes.push(req.user._id);
-    await report.save();
-    // Award 5 points to original reporter
-    await awardPoints(report.reporterId, 5);
-    await refreshUserBadges(report.reporterId);
-
-    const populated = await Report.findById(report._id)
-      .populate('reporterId', 'name email badges points')
-      .populate('authorityId', 'name department');
-
-    // Broadcast upvote update to all clients
-    const io = req.app.get('io');
-    if (io) {
-      io.to('admins').emit('report:updated', populated || report);
-      io.emit('report:updated', populated || report);
-      io.to(`user:${report.reporterId}`).emit('report:updated', populated || report);
+  if (updated) {
+    upvoted = true;
+    if (updated.reporterId) {
+      await awardPoints(updated.reporterId, 5);
+      await refreshUserBadges(updated.reporterId);
     }
+  } else {
+    updated = await Report.findOneAndUpdate(
+      { _id: req.params.id, upvotes: req.user._id },
+      { $pull: { upvotes: req.user._id } },
+      {
+        returnDocument: 'after',
+        projection: { upvoteCount: 1, upvotes: 1, authorityId: 1, reporterId: 1 },
+      }
+    );
+    if (!updated) return res.status(404).json({ success: false, message: 'Not found' });
+    if (updated.reporterId) {
+      await awardPoints(updated.reporterId, -5);
+    }
+  }
+
+  const finalCount = Array.isArray(updated.upvotes) ? updated.upvotes.length : 0;
+  if (updated.upvoteCount !== finalCount) {
+    await Report.updateOne({ _id: updated._id }, { $set: { upvoteCount: finalCount } });
+  }
+
+  const io = req.app.get('io');
+  if (io) {
+    const wardId = updated.authorityId?._id || updated.authorityId;
+    const votePayload = { _id: updated._id, upvoteCount: finalCount };
+    io.to('admins:global').emit('report:upvote', votePayload);
+    if (wardId) {
+      io.to(`admins:ward:${wardId}`).emit('report:upvote', votePayload);
+    }
+    io.to('citizens').emit('report:upvote', votePayload);
   }
 
   res.json({
     success: true,
-    upvotes: report.upvotes.length,
-    alreadyUpvoted,
+    upvoted,
+    upvotes: finalCount,
+    upvoteCount: finalCount,
   });
 };
 
+exports.flagReport = async (req, res) => {
+  const report = await Report.findById(req.params.id);
+  if (!report) return res.status(404).json({ success: false, message: 'Report not found' });
+
+  const alreadyFlagged = report.flags.some(
+    (f) => String(f.userId) === String(req.user._id)
+  );
+
+  if (alreadyFlagged) {
+    return res.json({
+      success: true,
+      alreadyFlagged: true,
+      message: 'You have already flagged this report for moderation.',
+    });
+  }
+
+  const reason = String(req.body?.reason || 'Inappropriate or spam content')
+    .trim()
+    .slice(0, 200);
+  report.flags.push({ userId: req.user._id, reason });
+  await report.save();
+
+  const populated = await fetchAdminPopulatedReport(report._id);
+  emitReportEvent(req, 'report:updated', populated || report);
+
+  res.json({
+    success: true,
+    alreadyFlagged: false,
+    message: 'Report flagged for municipal moderator review.',
+  });
+};
+
+exports.clearFlags = async (req, res) => {
+  const report = await Report.findById(req.params.id);
+  if (!report) return res.status(404).json({ success: false, message: 'Report not found' });
+
+  if (!assertAdminWardAccess(req, report)) {
+    return res.status(403).json({
+      success: false,
+      message: 'This grievance belongs to a different municipal ward.',
+    });
+  }
+
+  report.flags = [];
+  await report.save();
+
+  const populated = await fetchAdminPopulatedReport(report._id);
+  emitReportEvent(req, 'report:updated', populated || report);
+
+  res.json({ success: true, report: populated || report });
+};
+
 exports.getReportById = async (req, res) => {
-  const report = await Report.findById(req.params.id)
-    .populate('reporterId', 'name email badges points')
-    .populate('authorityId', 'name department')
-    .populate('statusHistory.changedBy', 'name role')
-    .populate('statusHistory.actor', 'name role');
+  const report = await fetchAdminPopulatedReport(req.params.id);
   if (!report) return res.status(404).json({ success: false, message: 'Not found' });
-  res.json({ success: true, report });
+
+  const isAdmin = req.user.role === 'admin';
+  if (isAdmin && !assertAdminWardAccess(req, report)) {
+    return res.status(403).json({
+      success: false,
+      message: 'This grievance belongs to a different municipal ward.',
+    });
+  }
+
+  res.json({
+    success: true,
+    report: isAdmin ? report : sanitizeReportForPublic(report, req.user._id),
+  });
+};
+
+const geocodeCache = new Map();
+const reverseGeocodeCache = new Map();
+const GEOCODER_BASE = process.env.GEOCODER_BASE_URL || 'https://nominatim.openstreetmap.org';
+
+exports.searchLocations = async (req, res) => {
+  if (req.query.autocomplete === 'true') {
+    const host = new URL(GEOCODER_BASE).hostname;
+    if (process.env.GEOCODER_ALLOW_AUTOCOMPLETE !== 'true' || host === 'nominatim.openstreetmap.org') {
+      return res.status(400).json({ success: false, message: 'Use Find to search for an address.' });
+    }
+  }
+  const query = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 150) : '';
+  if (!query || query.length < 2) {
+    return res.json({ success: true, results: [] });
+  }
+
+  const cacheKey = query.toLowerCase();
+  if (geocodeCache.has(cacheKey)) {
+    return res.json({ success: true, results: geocodeCache.get(cacheKey) });
+  }
+
+  try {
+    const url = `${GEOCODER_BASE}/search?format=json&q=${encodeURIComponent(
+      query
+    )}&limit=10&countrycodes=in`;
+
+    const response = await fetch(url, {
+      headers: {
+        'User-Agent': process.env.GEOCODER_USER_AGENT || 'FixMyCity-CivicPlatform/1.0',
+        Accept: 'application/json',
+      },
+    });
+
+    const data = await response.json();
+    if (!Array.isArray(data)) {
+      return res.json({ success: true, results: [] });
+    }
+
+    const sorted = data.sort((a, b) => {
+      const aInMh = (a.display_name || '').includes('Maharashtra') ? 1 : 0;
+      const bInMh = (b.display_name || '').includes('Maharashtra') ? 1 : 0;
+      return bInMh - aInMh;
+    });
+
+    const results = sorted.map((d) => ({
+      id: `${d.osm_type || 'osm'}-${d.osm_id || Math.random()}`,
+      label: d.display_name,
+      lat: parseFloat(d.lat),
+      lng: parseFloat(d.lon),
+    }));
+
+    if (geocodeCache.size > 100) {
+      const firstKey = geocodeCache.keys().next().value;
+      geocodeCache.delete(firstKey);
+    }
+    geocodeCache.set(cacheKey, results);
+
+    res.json({ success: true, results });
+  } catch (err) {
+    console.error('Geocode search error:', err.message);
+    res.json({ success: true, results: [] });
+  }
+};
+
+exports.reverseGeocode = async (req, res) => {
+  const lat = parseFloat(req.query.lat);
+  const lng = parseFloat(req.query.lng);
+  if (Number.isNaN(lat) || Number.isNaN(lng)) {
+    return res.status(400).json({ success: false, message: 'Valid lat and lng are required' });
+  }
+
+  const cacheKey = `${lat.toFixed(4)},${lng.toFixed(4)}`;
+  if (reverseGeocodeCache.has(cacheKey)) {
+    return res.json({ success: true, address: reverseGeocodeCache.get(cacheKey) });
+  }
+
+  try {
+    const url = `${GEOCODER_BASE}/reverse?format=json&lat=${lat}&lon=${lng}&zoom=17`;
+    const response = await fetch(url, {
+      headers: {
+        'User-Agent': process.env.GEOCODER_USER_AGENT || 'FixMyCity-CivicPlatform/1.0',
+        Accept: 'application/json',
+      },
+    });
+    const data = await response.json();
+    const parts = [
+      data?.address?.road,
+      data?.address?.neighbourhood || data?.address?.suburb,
+      data?.address?.city || data?.address?.town || data?.address?.village,
+      data?.address?.state_district,
+    ].filter(Boolean);
+    const address = parts.length > 0 ? parts.join(', ') : data?.display_name || '';
+
+    if (address) {
+      if (reverseGeocodeCache.size > 200) {
+        const firstKey = reverseGeocodeCache.keys().next().value;
+        reverseGeocodeCache.delete(firstKey);
+      }
+      reverseGeocodeCache.set(cacheKey, address);
+    }
+
+    res.json({ success: true, address });
+  } catch (err) {
+    console.error('Reverse geocode error:', err.message);
+    res.json({ success: true, address: '' });
+  }
 };
 
 exports.deleteReport = async (req, res) => {
@@ -272,13 +1170,51 @@ exports.deleteReport = async (req, res) => {
     return res.status(404).json({ success: false, message: 'Report not found' });
   }
 
-  await report.deleteOne();
+  const isAdmin = req.user.role === 'admin';
+  const isOwner = Boolean(report.reporterId && String(report.reporterId) === String(req.user._id));
 
-  // Notify all connected clients (mobile + admin) to remove this report
-  const io = req.app.get('io');
-  if (io) {
-    io.emit('report:deleted', { id: req.params.id });
+  if (isAdmin) {
+    if (!assertAdminWardAccess(req, report)) {
+      return res.status(403).json({
+        success: false,
+        message: 'This grievance belongs to a different municipal ward.',
+      });
+    }
+  } else if (isOwner) {
+    if (report.status !== 'submitted') {
+      return res.status(400).json({
+        success: false,
+        message: 'You can only withdraw reports that are still in Submitted status.',
+      });
+    }
+  } else {
+    return res.status(403).json({ success: false, message: 'Forbidden' });
   }
 
-  res.json({ success: true, message: 'Report deleted successfully' });
+  const wardId = report.authorityId?._id || report.authorityId;
+
+  // Claw back creation points if a citizen withdraws their own report
+  if (!isAdmin && isOwner && report.pointsAwardedOnCreate) {
+    await awardPoints(req.user._id, -10);
+    await refreshUserBadges(req.user._id);
+  }
+
+  await Promise.all([
+    deleteFromCloudinaryByUrl(report.photoUrl),
+    deleteFromCloudinaryByUrl(report.resolvedPhotoUrl),
+    ...(report.corroborations || []).map((c) => deleteFromCloudinaryByUrl(c.photoUrl)),
+  ]);
+
+  await report.deleteOne();
+
+  const io = req.app.get('io');
+  if (io) {
+    io.to('admins:global').emit('report:deleted', { id: req.params.id });
+    if (wardId) {
+      io.to(`admins:ward:${wardId}`).emit('report:deleted', { id: req.params.id });
+    }
+    io.to('citizens').emit('report:deleted', { id: req.params.id });
+  }
+
+  res.json({ success: true, message: 'Report deleted successfully', id: req.params.id });
 };
