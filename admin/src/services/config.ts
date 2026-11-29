@@ -1,4 +1,6 @@
-export const demoMode = import.meta.env.VITE_DEMO_MODE === 'true';
+export const demoMode = import.meta.env.MODE === 'demo' && import.meta.env.VITE_DEMO_MODE === 'true';
+const configuredSupportEmail = import.meta.env.VITE_SUPPORT_EMAIL?.trim() || '';
+export const supportEmail = /^[^\s@?]+@[^\s@?]+\.[^\s@?]+$/.test(configuredSupportEmail) ? configuredSupportEmail : '';
 export const sessionKeys = demoMode
   ? { token: 'fixmycity.demo.token', user: 'fixmycity.demo.user' }
   : { token: 'token', user: 'user' };

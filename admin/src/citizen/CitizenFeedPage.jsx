@@ -1,8 +1,7 @@
-import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { motion, useReducedMotion } from 'framer-motion';
 import {
-  Search,
   ThumbsUp,
   MapPin,
   Plus,
@@ -22,6 +21,7 @@ import { useLanguage } from '../context/LanguageContext';
 import { useToast } from '../context/ToastContext';
 import { getTicketAge } from '../utils/timeAgo';
 import StatusBadge from '../components/StatusBadge';
+import SearchField from '../components/SearchField';
 import {
   CATEGORIES,
   CATEGORY_EMOJI,
@@ -42,69 +42,64 @@ export default function CitizenFeedPage() {
   const [loadError, setLoadError] = useState(false);
   const [pendingVotes, setPendingVotes] = useState({});
   const voteLock = useRef(new Set());
+  const feedRequest = useRef(null);
+  const refreshTimer = useRef(null);
   const isOwn = (report) => String(report.reporterId?._id || '') === String(user?.id || user?._id);
 
   useEffect(() => {
-    const timer = setTimeout(() => setSettledSearch(search), 250);
+    const timer = setTimeout(() => setSettledSearch(search.trim()), 300);
     return () => clearTimeout(timer);
   }, [search]);
 
   const fetchFeed = useCallback(async () => {
+    feedRequest.current?.abort();
+    const controller = new AbortController();
+    feedRequest.current = controller;
     try {
       setLoading(true);
       setLoadError(false);
-      const res = await client.get(`/reports/feed?sort=${sort}&limit=60`);
-      setReports(res.data?.reports || []);
+      const params = { sort, limit: 60, q: settledSearch || undefined };
+      if (filter !== 'all') params[CATEGORIES.some(({ id }) => id === filter) ? 'category' : 'status'] = filter;
+      const res = await client.get('/reports/feed', { params, signal: controller.signal });
+      if (controller.signal.aborted) return;
+      if (!Array.isArray(res.data?.reports)) throw new Error('Missing civic feed data');
+      setReports(res.data.reports);
     } catch {
-      setLoadError(true);
+      if (!controller.signal.aborted) setLoadError(true);
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
-  }, [sort]);
+  }, [filter, settledSearch, sort]);
 
   useEffect(() => {
-    fetchFeed();
+    void fetchFeed();
+    return () => {
+      feedRequest.current?.abort();
+      clearTimeout(refreshTimer.current);
+    };
   }, [fetchFeed]);
 
-  useSocket(
-    (r) => setReports((prev) => (prev.some((x) => x._id === r._id) ? prev : [r, ...prev])),
-    (r) =>
-      setReports((prev) =>
-        prev.map((x) =>
-          x._id === r._id
-            ? {
-                ...r,
-                hasUpvoted: typeof r.hasUpvoted === 'boolean' ? r.hasUpvoted : x.hasUpvoted,
-              }
-            : x
-        )
-      ),
-    ({ id }) => setReports((prev) => prev.filter((x) => x._id !== id)),
-    undefined,
-    undefined,
-    undefined,
-    ({ _id, upvoteCount }) =>
-      setReports((prev) => prev.map((x) => (x._id === _id ? { ...x, upvoteCount } : x)))
-  );
+  const refreshAfterReportChange = () => {
+    clearTimeout(refreshTimer.current);
+    refreshTimer.current = setTimeout(() => void fetchFeed(), 350);
+  };
+  useSocket(refreshAfterReportChange, refreshAfterReportChange, refreshAfterReportChange,
+    undefined, undefined, undefined, refreshAfterReportChange);
 
   const handleUpvote = async (e, report) => {
     e.preventDefault();
     if (isOwn(report) || voteLock.current.has(report._id)) return;
     voteLock.current.add(report._id);
     setPendingVotes((prev) => ({ ...prev, [report._id]: true }));
-    const apply = (hasUpvoted, upvoteCount) => setReports((prev) =>
-      prev.map((item) => item._id === report._id ? { ...item, hasUpvoted, upvoteCount } : item));
-    apply(!report.hasUpvoted, Math.max(0, (report.upvoteCount || 0) + (report.hasUpvoted ? -1 : 1)));
     try {
-      const res = await client.post(`/reports/${report._id}/upvote`);
-      const nowUpvoted = Boolean(res.data?.upvoted);
-      const upvoteCount =
-        typeof res.data?.upvoteCount === 'number'
-          ? res.data.upvoteCount
-          : res.data?.upvotes ?? 0;
-      apply(nowUpvoted, upvoteCount);
+      const { data } = await client.post(`/reports/${report._id}/upvote`);
+      const upvoteCount = data?.upvoteCount ?? data?.upvotes;
+      if (typeof data?.upvoted !== 'boolean' || !Number.isSafeInteger(upvoteCount) || upvoteCount < 0) {
+        throw new Error('Missing confirmed vote count');
+      }
+      setReports((prev) => prev.map((item) =>
+        item._id === report._id ? { ...item, hasUpvoted: data.upvoted, upvoteCount } : item));
     } catch (err) {
-      apply(report.hasUpvoted, report.upvoteCount || 0);
       showToast(err.response?.data?.message || 'Unable to update vote.', 'error');
     } finally {
       voteLock.current.delete(report._id);
@@ -112,26 +107,7 @@ export default function CitizenFeedPage() {
     }
   };
 
-  const filtered = useMemo(() => {
-    return reports.filter((r) => {
-      if (filter !== 'all') {
-        if (['submitted', 'assigned', 'in_progress', 'resolved', 'rejected'].includes(filter)) {
-          if (r.status !== filter) return false;
-        } else if (r.category !== filter) {
-          return false;
-        }
-      }
-      if (settledSearch.trim()) {
-        const q = settledSearch.toLowerCase().trim();
-        const hay = `${r.description || ''} ${r.address || ''} ${r.category || ''} ${
-          r.reporterId?.name || ''
-        }`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
-    }).sort((a, b) => (sort === 'popular' ? (b.upvoteCount || 0) - (a.upvoteCount || 0) : 0) || Date.parse(b.createdAt) - Date.parse(a.createdAt));
-  }, [reports, filter, settledSearch, sort]);
-
+  const isLoading = loading || search.trim() !== settledSearch;
   const hasFilters = filter !== 'all' || Boolean(search.trim());
   const clearFilters = () => {
     setFilter('all');
@@ -186,17 +162,7 @@ export default function CitizenFeedPage() {
       </section>
 
       <div className="atlas-feed-controls civic-panel p-3">
-        <div className="relative min-w-0">
-          <Search className="atlas-muted pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2" aria-hidden="true" />
-          <input
-            type="search"
-            aria-label={t('feed.search')}
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder={t('feed.search')}
-            className="atlas-feed-input min-h-10 w-full rounded-[10px] border py-2 pl-9 pr-3 text-base sm:text-sm"
-          />
-        </div>
+        <SearchField label={t('feed.search')} value={search} onChange={setSearch} onSubmit={() => setSettledSearch(search.trim())} />
         <div className="atlas-feed-filters flex min-w-0 flex-wrap items-center gap-2">
           <div role="group" aria-label={t('feed.statusFilter')} className="atlas-feed-status atlas-segmented justify-self-start">
             {['all', 'submitted', 'in_progress', 'resolved'].map((status) => (
@@ -226,9 +192,10 @@ export default function CitizenFeedPage() {
 
       <div className="flex min-h-8 flex-wrap items-center justify-between gap-x-3 gap-y-1 px-1 text-sm">
         <p role="status" className="atlas-muted flex items-center gap-2">
-          {!loading && !loadError && <>
+          {isLoading && search.trim() && t('feed.searching')}
+          {!isLoading && !loadError && <>
             <ListFilter size={16} aria-hidden="true" />
-            {t('feed.resultsShown').replace('{count}', filtered.length)}
+            {t('feed.resultsShown').replace('{count}', reports.length)}
           </>}
         </p>
         {hasFilters && (
@@ -239,7 +206,7 @@ export default function CitizenFeedPage() {
       </div>
 
       {/* Cards Grid */}
-      {loading ? (
+      {isLoading ? (
         <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
           {[1, 2, 3].map((n) => (
             <div key={n} className="h-72 bg-white rounded-2xl border border-slate-200 animate-pulse" />
@@ -247,13 +214,13 @@ export default function CitizenFeedPage() {
         </div>
       ) : loadError ? (
         <p role="alert" className="rounded-xl border border-red-200 bg-red-50 p-4 text-red-800">The civic feed could not load. <button type="button" onClick={fetchFeed} className="font-bold underline">Try again</button></p>
-      ) : filtered.length === 0 ? (
+      ) : reports.length === 0 ? (
         <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center text-sm text-slate-500 font-semibold">
           {t('feed.empty')}
         </div>
       ) : (
         <div className="atlas-citizen-cards grid gap-4">
-          {filtered.map((item, index) => {
+          {reports.map((item, index) => {
             const count =
               typeof item.upvoteCount === 'number' ? item.upvoteCount : item.upvotes?.length || 0;
 

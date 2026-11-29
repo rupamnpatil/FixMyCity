@@ -1,13 +1,12 @@
-import React, { useEffect, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowDown, ArrowRight, Building2, Camera, CheckCheck, ChevronDown, ChevronRight, CircleHelp, ClipboardList, Construction, Droplets, Landmark, Lightbulb, MapPin, ShieldCheck, Trash2, Users, Waypoints } from 'lucide-react';
-import { motion, useReducedMotion, animate } from 'framer-motion';
+import { motion, useReducedMotion } from 'framer-motion';
 import { useAuth, homeFor } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import client from '../api/client';
 import { demoMode } from '../services/config';
 import { CATEGORIES } from '../utils/civicConstants';
-import ReportPreview from '../components/ReportPreview';
 import InstallPrompt from '../components/InstallPrompt';
 import './landing.css';
 
@@ -19,27 +18,35 @@ const reportShortcuts = [
 ];
 const moreReportTypes = CATEGORIES.filter(({ id }) => !reportShortcuts.some(({ category }) => category === id));
 const faqTopics = ['account', 'duplicates', 'routing', 'repairs'];
-
-function Count({ value }) {
-  const reduced = useReducedMotion();
-  const [current, setCurrent] = useState(0);
-  useEffect(() => {
-    if (reduced) return;
-    const animation = animate(0, value, { duration: 0.8, onUpdate: (next) => setCurrent(Math.round(next)) });
-    return () => animation.stop();
-  }, [value, reduced]);
-  return (reduced ? value : current).toLocaleString('en-IN');
-}
+const ReportPreview = import.meta.env.MODE === 'demo' ? lazy(() => import('../components/ReportPreview')) : null;
+const publicMetrics = [
+  [ClipboardList, 'reports', 'reportCount'],
+  [CheckCheck, 'resolved', 'resolvedCount'],
+  [Landmark, 'wards', 'wardCount'],
+];
 
 export default function LandingPage() {
   const { user, loading } = useAuth();
   const { lang, setLanguage, languages, t, getCategoryLabel } = useLanguage();
   const [stats, setStats] = useState(null);
+  const [statsLoading, setStatsLoading] = useState(true);
   const reduced = useReducedMotion();
   useEffect(() => {
     const controller = new AbortController();
-    const loadStats = () => client.get('/public/stats', { signal: controller.signal }).then(({ data }) => setStats(data)).catch(() => {});
-    loadStats();
+    const loadStats = async () => {
+      try {
+        const { data } = await client.get('/public/stats', { signal: controller.signal, timeout: 15000 });
+        if (controller.signal.aborted) return;
+        const valid = publicMetrics.every(([, , key]) => Number.isSafeInteger(data?.[key]) && data[key] >= 0)
+          && data.resolvedCount <= data.reportCount;
+        setStats(valid ? data : null);
+      } catch {
+        if (!controller.signal.aborted) setStats(null);
+      } finally {
+        if (!controller.signal.aborted) setStatsLoading(false);
+      }
+    };
+    void loadStats();
     const timer = setInterval(loadStats, 60000);
     return () => { controller.abort(); clearInterval(timer); };
   }, []);
@@ -49,6 +56,30 @@ export default function LandingPage() {
   const categoryPath = (category) => user?.role === 'citizen'
     ? homeFor('citizen', 'report', category)
     : `/signup?category=${category}`;
+  const reportTotals = (
+    <section className="public-totals civic-enter" aria-labelledby="public-totals-heading">
+      <h2 id="public-totals-heading">{t(demoMode ? 'landing.demo' : 'landing.city')}</h2>
+      {stats ? <>
+        <dl>
+          {publicMetrics.map(([Icon, label, key]) => (
+            <div key={key}>
+              <dt>{t('landing.' + label)}</dt>
+              <dd><Icon size={21} aria-hidden="true" />{stats[key].toLocaleString(`${lang}-IN`)}</dd>
+            </div>
+          ))}
+        </dl>
+        {stats.reportCount > 0 && (
+          <div className="public-resolution">
+            <div className="public-resolution-label">
+              <span>{t('landing.resolvedShare')}</span>
+              <strong>{(stats.resolvedCount / stats.reportCount).toLocaleString(`${lang}-IN`, { style: 'percent', maximumFractionDigits: 2 })}</strong>
+            </div>
+            <meter min={0} max={stats.reportCount} value={stats.resolvedCount} aria-label={t('landing.resolvedShare')} />
+          </div>
+        )}
+      </> : <p className="public-totals-message" role="status">{t(statsLoading ? 'landing.statsLoading' : 'landing.statsUnavailable')}</p>}
+    </section>
+  );
 
   return (
     <div className="atlas-public">
@@ -84,11 +115,11 @@ export default function LandingPage() {
                   <ClipboardList size={16} aria-hidden="true" />{t('landing.track')}
                 </Link>}
               </div>
-              <a href="#repair-example" className="public-example-link">
-                <ArrowDown size={16} aria-hidden="true" /> {t('landing.viewExample')}
+              <a href={demoMode ? '#repair-example' : '#how-it-works'} className="public-example-link">
+                <ArrowDown size={16} aria-hidden="true" /> {t(demoMode ? 'landing.viewExample' : 'landing.how')}
               </a>
             </div>
-            <ReportPreview />
+            {demoMode ? <Suspense fallback={null}><ReportPreview /></Suspense> : reportTotals}
           </div>
         </section>
 
@@ -126,32 +157,7 @@ export default function LandingPage() {
           </section>
         )}
 
-        {stats && (
-          <section className="public-totals" aria-label={t(demoMode ? 'landing.demo' : 'landing.city')}>
-            <div className="public-container public-totals-inner">
-              <h2>{t(demoMode ? 'landing.demo' : 'landing.city')}</h2>
-              <dl>{[
-                [ClipboardList, 'reports', stats.reportCount],
-                [CheckCheck, 'resolved', stats.resolvedCount],
-                [Landmark, 'wards', stats.wardCount],
-              ].map(([Icon, key, value]) => (
-                <div key={key}>
-                  <dt>{t('landing.' + key)}</dt>
-                  <dd><Icon size={21} aria-hidden="true" /><Count value={value} /></dd>
-                </div>
-              ))}</dl>
-              {stats.reportCount > 0 && (
-                <div className="public-resolution">
-                  <div className="public-resolution-label">
-                    <span>{t('landing.resolvedShare')}</span>
-                    <strong>{(stats.resolvedCount / stats.reportCount).toLocaleString(`${lang}-IN`, { style: 'percent', maximumFractionDigits: 1 })}</strong>
-                  </div>
-                  <meter min={0} max={stats.reportCount} value={stats.resolvedCount} aria-label={t('landing.resolvedShare')} />
-                </div>
-              )}
-            </div>
-          </section>
-        )}
+        {demoMode && <div className="public-container">{reportTotals}</div>}
 
         <section id="how-it-works" tabIndex={-1} aria-labelledby="public-guide-heading" className="public-container public-guide">
           <h2 id="public-guide-heading" className="public-section-title">{t('landing.how')}</h2>

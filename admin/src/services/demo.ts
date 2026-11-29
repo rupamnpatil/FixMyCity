@@ -1,11 +1,20 @@
 import { createDemoData, badgeLabels, badgeIds, categories, statuses, roles, type Account, type Report, type Ward } from './demo-data';
 import { emitDemo } from './socket';
+import roadBefore from '../assets/demo/road-before.webp';
+import roadAfter from '../assets/demo/road-after.webp';
 
 const storageKey = 'fixmycity.demo.data.v1';
 function load() {
   try {
     const saved = sessionStorage.getItem(storageKey);
-    if (saved) return JSON.parse(saved) as ReturnType<typeof createDemoData>;
+    if (saved) {
+      const data = JSON.parse(saved) as ReturnType<typeof createDemoData>;
+      for (const report of data.reports) {
+        if (report.photoUrl === '/demo/road-before.webp') report.photoUrl = roadBefore;
+        if (report.resolvedPhotoUrl === '/demo/road-after.webp') report.resolvedPhotoUrl = roadAfter;
+      }
+      return data;
+    }
   } catch { /* Private browsing may disable storage. */ }
   return createDemoData();
 }
@@ -157,7 +166,8 @@ function stats(reports: Report[]) {
     counts[report[key]] = (counts[report[key]] ?? 0) + 1;
     return counts;
   }, {});
-  const resolved = reports.filter((report) => report.resolvedAt);
+  const resolved = reports.filter((report) => report.status === 'resolved');
+  const timings = resolved.map((report) => Date.parse(report.resolvedAt || '') - Date.parse(report.createdAt)).filter((duration) => duration >= 0);
   const last7 = Array.from({ length: 7 }, (_, index) => {
     const date = new Date(Date.now() - (6 - index) * 86400000).toISOString().slice(0, 10);
     return { date, day: date, count: reports.filter((report) => report.createdAt.startsWith(date)).length };
@@ -166,8 +176,9 @@ function stats(reports: Report[]) {
     totalReports: reports.length, totalUpvotes: reports.reduce((sum, report) => sum + report.voters.length, 0),
     flaggedCount: reports.filter((report) => report.flags.length).length,
     overdueCount: reports.filter((report) => active(report) && Date.now() - Date.parse(report.createdAt) > 72 * 3600000).length,
-    resolutionRate: reports.length ? Math.round(resolved.length * 100 / reports.length) : 0,
-    avgHours: resolved.length ? Math.round(resolved.reduce((sum, report) => sum + (Date.parse(report.resolvedAt!) - Date.parse(report.createdAt)) / 3600000, 0) / resolved.length) : 0,
+    resolutionRate: reports.length ? resolved.length * 100 / reports.length : null,
+    avgHours: timings.length ? timings.reduce((sum, duration) => sum + duration, 0) / timings.length / 3600000 : null,
+    timedResolutionCount: timings.length,
     byCategory: group('category'), byStatus: group('status'), byPriority: group('priority'), last7,
     wardBreakdown: db.wards.filter((ward) => reports.some((report) => report.ward === ward._id)).map((ward) => {
       const assigned = reports.filter((report) => report.ward === ward._id);
@@ -280,6 +291,7 @@ export async function demoRequest(method: string, url: URL, input: Input, auth: 
   if (get && ['/reports', '/reports/feed', '/reports/nearby', '/reports/my'].includes(path)) {
     if (path === '/reports') requireStaff();
     const nearbyCategory = query.get('category');
+    const terms = (query.get('q') || '').trim().slice(0, 100).toLowerCase().split(/[\s,]+/).filter(Boolean).slice(0, 5);
     const duplicateQueue = path === '/reports/nearby' && query.get('activeOnly') === 'true' && nearbyCategory
       ? route(lng, lat, nearbyCategory).authority?._id ?? null : undefined;
     let rows = db.reports.filter((row) => {
@@ -292,10 +304,10 @@ export async function demoRequest(method: string, url: URL, input: Input, auth: 
       if (query.get('category') && row.category !== query.get('category')) return false;
       if (query.get('flagged') === 'true' && !row.flags.length) return false;
       if (query.get('overdue') === 'true' && (!active(row) || Date.now() - Date.parse(row.createdAt) < 72 * 3600000)) return false;
-      const term = (query.get('q') || '').trim().toLowerCase();
       const reporter = accountById(row.reporter);
-      if (term && ![row._id, row.description, row.address, row.category, reporter?.name, reporter?.phone, wardById(row.ward)?.name]
-        .some((value) => value?.toLowerCase().includes(term))) return false;
+      const fields = [row._id, row.description, row.address, row.category, reporter?.name, wardById(row.ward)?.name];
+      if (path === '/reports') fields.push(reporter?.phone);
+      if (!terms.every((term) => fields.some((value) => value?.toLowerCase().includes(term.replace(/^#/, ''))))) return false;
       const ward = query.get('authorityId');
       if (ward && !user.authorityId && (row.ward || 'unassigned') !== ward) return false;
       return true;
@@ -574,7 +586,7 @@ export async function simulateIncomingReport() {
   if (!resident || !ward) fail(409, 'The sample resident or ward is unavailable.');
   const ring = ward.boundary.coordinates[0].slice(0, -1);
   const [centerLng, centerLat] = ring.reduce(([sumLng, sumLat], [lng, lat]) => [sumLng + lng / ring.length, sumLat + lat / ring.length], [0, 0]);
-  const sample = await fetch('/demo/road-before.webp');
+  const sample = await fetch(roadBefore);
   if (!sample.ok) fail(503, 'The sample photo could not load.');
   for (let attempt = 0; attempt < 20; attempt++) {
     const lng = centerLng + (Math.random() - 0.5) * 0.008;

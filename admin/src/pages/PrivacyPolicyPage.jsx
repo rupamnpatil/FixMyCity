@@ -1,5 +1,6 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
+import { supportEmail } from '../services/config';
 
 export default function PrivacyPolicyPage() {
   return (
@@ -17,7 +18,7 @@ export default function PrivacyPolicyPage() {
             <Link to="/support" className="text-teal-700 hover:underline">
               Help &amp; Support
             </Link>
-            <Link to="/login" className="text-slate-600 hover:underline">
+            <Link to="/login/staff" className="text-slate-600 hover:underline">
               Admin Login
             </Link>
           </div>
@@ -67,16 +68,16 @@ export default function PrivacyPolicyPage() {
           </p>
         </section>
 
-        <section className="space-y-2 text-sm leading-relaxed text-slate-600">
+        {supportEmail && <section className="space-y-2 text-sm leading-relaxed text-slate-600">
           <h2 className="text-base font-extrabold text-slate-900">5. Contact Us</h2>
           <p>
             For privacy questions or data removal assistance, contact our support team at{' '}
-            <a href="mailto:support@fixmycity.in" className="text-teal-700 font-bold hover:underline">
-              support@fixmycity.in
+            <a href={`mailto:${supportEmail}`} className="text-teal-700 font-bold hover:underline">
+              {supportEmail}
             </a>
             .
           </p>
-        </section>
+        </section>}
       </div>
     </div>
   );

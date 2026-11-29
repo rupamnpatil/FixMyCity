@@ -74,7 +74,7 @@ const sendEmailMessage = async ({ to, subject, text, html }) => {
     success: false,
     message: isEmailGatewayConfigured()
       ? 'Could not send the email. Try again in a moment.'
-      : 'Email verification is unavailable. Please contact support.',
+      : 'Email delivery is currently unavailable. Try again later.',
   };
 };
 

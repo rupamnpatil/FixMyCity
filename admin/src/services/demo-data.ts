@@ -1,3 +1,6 @@
+import roadBefore from '../assets/demo/road-before.webp';
+import roadAfter from '../assets/demo/road-after.webp';
+
 export type Ward = {
   _id: string;
   name: string;
@@ -83,7 +86,7 @@ export function createDemoData() {
   const reports: Report[] = rows.map(([category, description, address, lng, lat, ward, status, reporter, hours], i) => ({
     _id: `pune-${1001 + i}`, category, description, address, ward, reporter,
     location: { type: 'Point', coordinates: [lng, lat] },
-    photoUrl: '/demo/road-before.webp', resolvedPhotoUrl: status === 'resolved' ? '/demo/road-after.webp' : '',
+    photoUrl: roadBefore, resolvedPhotoUrl: status === 'resolved' ? roadAfter : '',
     resolvedAt: status === 'resolved' ? ago(48) : null, awardedResolution: status === 'resolved',
     status, priority: i === 1 ? 'high' : 'medium', createdAt: ago(hours), updatedAt: ago(hours - 1),
     voters: ['citizen-4', 'citizen-5'].slice(0, i % 3), flags: i === 1 ? [{ userId: 'citizen-1', reason: 'Possible duplicate location', createdAt: ago(2) }] : [],

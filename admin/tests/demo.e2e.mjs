@@ -47,9 +47,10 @@ test('demo completes resident-to-officer workflow and isolates super-admin route
 
     await page.goto(base);
     await page.getByRole('heading', { name: 'See a local issue? Put it on the map.' }).waitFor();
-    const resolutionMeter = page.getByRole('meter', { name: 'Share of reports resolved' });
+    const resolutionMeter = page.getByRole('meter', { name: 'Share of reports marked resolved' });
     assert.deepEqual(await resolutionMeter.evaluate((meter) => [meter.value, meter.max]), [1, 5]);
     const preview = page.getByRole('region', { name: 'Pothole near a bus stop' });
+    await preview.waitFor();
     await page.getByRole('link', { name: 'See an example repair' }).click();
     await page.waitForURL('**/#repair-example');
     assert.equal(await preview.evaluate((element) => element === document.activeElement), true);
@@ -150,13 +151,20 @@ test('demo completes resident-to-officer workflow and isolates super-admin route
     const category = page.getByLabel('Issue Category', { exact: true });
     await category.selectOption('pothole');
     await blockedDrain.waitFor({ state: 'hidden' });
-    assert.equal(await pothole.isVisible(), true);
+    await pothole.waitFor();
     await page.getByRole('status').filter({ hasText: 'Reports shown (2)' }).waitFor();
     const statusFilters = page.getByRole('group', { name: 'Filter by status', exact: true });
     await statusFilters.getByRole('button', { name: 'Submitted', exact: true }).click();
     await blockedDrain.waitFor();
     assert.equal(await category.inputValue(), '');
+    await statusFilters.getByRole('button', { name: 'All', exact: true }).click();
+    await pothole.waitFor();
     const feedSearch = page.getByRole('searchbox');
+    await feedSearch.fill('Kothrud pothole');
+    await feedSearch.press('Enter');
+    await page.getByRole('status').filter({ hasText: 'Reports shown (2)' }).waitFor();
+    await page.getByRole('button', { name: 'Clear search', exact: true }).click();
+    assert.equal(await feedSearch.inputValue(), '');
     await feedSearch.fill('No matching reports');
     await page.getByRole('status').filter({ hasText: 'Reports shown (0)' }).waitFor();
     await page.getByRole('button', { name: 'Clear filters', exact: true }).click();
@@ -187,16 +195,19 @@ test('demo completes resident-to-officer workflow and isolates super-admin route
     await page.locator('img.leaflet-marker-icon').evaluate((img) => img.decode());
     await page.getByRole('button', { name: 'Upvote existing ticket' }).waitFor();
     await page.getByRole('button', { name: 'Submit as corroboration' }).waitFor();
-    await page.getByLabel('Search for a report location').fill('Karve');
+    const locationSearch = page.getByLabel('Search for a report location');
+    await locationSearch.fill('Karve');
+    await locationSearch.press('Enter');
     await page.getByRole('button', { name: 'Karve Road, Kothrud', exact: true }).click();
     const reportAddress = page.getByLabel('Address or nearby landmark');
     assert.equal(await reportAddress.inputValue(), 'Karve Road, Kothrud');
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     await page.goto(`${base}/app/report?lat=18.5121`);
     await page.getByText('No location selected', { exact: true }).waitFor();
     const galleryPicker = page.getByLabel('Choose photo', { exact: true });
     assert.equal(await galleryPicker.getAttribute('capture'), null);
     const [gallery] = await Promise.all([page.waitForEvent('filechooser'), galleryPicker.tap()]);
-    await gallery.setFiles(fileURLToPath(new URL('../public/demo/road-before.webp', import.meta.url)));
+    await gallery.setFiles(fileURLToPath(new URL('../src/assets/demo/road-before.webp', import.meta.url)));
     await page.getByText(/Image ready/).waitFor();
     const evidencePreview = page.getByAltText('Evidence photo preview');
     await evidencePreview.evaluate((image) => image.decode());
@@ -292,7 +303,7 @@ test('demo completes resident-to-officer workflow and isolates super-admin route
     await page.goto(`${base}/admin?ticket=${reportId}`);
     const dossier = page.getByRole('dialog', { name: 'Report dossier' });
     await dossier.getByLabel('Officer remarks').fill('Fixed the pothole and inspected the surface.');
-    await dossier.getByLabel('Attach repair proof photo').setInputFiles(fileURLToPath(new URL('../public/demo/road-after.webp', import.meta.url)));
+    await dossier.getByLabel('Attach repair proof photo').setInputFiles(fileURLToPath(new URL('../src/assets/demo/road-after.webp', import.meta.url)));
     await dossier.getByRole('button', { name: 'Mark Resolved', exact: true }).click();
     await dossier.getByAltText('After proof').waitFor();
     assert.equal((await request('get', `/reports/${reportId}`)).data.report.status, 'resolved');
@@ -389,11 +400,12 @@ test('demo completes resident-to-officer workflow and isolates super-admin route
   }
 });
 
-test('remembers only opted-in citizens and lets staff retry a failed GIS refresh', { timeout: 60000 }, async () => {
+test('live homepage and GIS show actual totals or unavailable states, with citizen-only Remember me', { timeout: 60000 }, async () => {
   const server = await createServer({
-    mode: 'test',
+    mode: 'production',
     define: {
-      'import.meta.env.VITE_DEMO_MODE': 'false',
+      'import.meta.env.VITE_DEMO_MODE': 'true',
+      'import.meta.env.VITE_SUPPORT_EMAIL': '""',
       'import.meta.env.VITE_API_URL': '"/api"',
       'import.meta.env.VITE_SOCKET_URL': '"/"',
     },
@@ -408,6 +420,17 @@ test('remembers only opted-in citizens and lets staff retry a failed GIS refresh
     const resident = { id: 'resident', role: 'citizen', name: 'Resident', isEmailVerified: true };
     const staff = { id: 'staff', role: 'admin', name: 'Municipal staff', isEmailVerified: true };
     let analyticsAvailable = true;
+    let analyticsRequests = 0;
+    let publicStatsAvailable = true;
+    let locationMode = 'error';
+    const oldReport = {
+      _id: 'old-report', description: 'Older pothole near the culvert', address: 'Palghar',
+      category: 'pothole', status: 'submitted', createdAt: '2025-01-01T00:00:00Z',
+    };
+    let analytics = {
+      totalReports: 2, resolutionRate: 100, avgHours: 531.8, timedResolutionCount: 2, totalUpvotes: 11, flaggedCount: 0,
+      byStatus: { resolved: 2 }, last7: [{ day: 'Mon', count: 0 }],
+    };
     await context.route('**/*', async (route) => {
       const url = new URL(route.request().url());
       if (url.origin !== base) return route.abort();
@@ -421,14 +444,50 @@ test('remembers only opted-in citizens and lets staff retry a failed GIS refresh
         return route.fulfill({ json: { user } });
       }
       if (url.pathname === '/api/reports/analytics') {
+        analyticsRequests++;
         return analyticsAvailable
-          ? route.fulfill({ json: { analytics: { totalReports: 12, resolutionRate: 50, avgHours: '2.0', totalUpvotes: 3, flaggedCount: 0 } } })
+          ? route.fulfill({ json: { analytics } })
           : route.fulfill({ status: 503, json: { message: 'Analytics service unavailable' } });
+      }
+      if (url.pathname === '/api/public/stats') {
+        return publicStatsAvailable
+          ? route.fulfill({ json: { reportCount: 27, resolvedCount: 5, wardCount: 3 } })
+          : route.fulfill({ status: 503, json: { message: 'Totals unavailable' } });
+      }
+      if (url.pathname === '/api/reports/feed') {
+        return route.fulfill({ json: { reports: url.searchParams.get('q') === 'Palghar pothole' ? [oldReport] : [] } });
+      }
+      if (url.pathname === '/api/reports') {
+        return route.fulfill({ json: { reports: [], totalCount: 0, totalPages: 1 } });
+      }
+      if (url.pathname === '/api/reports/search/locations') {
+        if (locationMode === 'error') return route.fulfill({ status: 503, json: { success: false } });
+        const results = locationMode === 'empty' ? [] : [
+          { id: '1', label: 'Palghar railway station, Maharashtra', lat: 19.696, lng: 72.765 },
+          { id: '2', label: 'Palghar district, Maharashtra', lat: 19.711, lng: 72.771 },
+        ];
+        return route.fulfill({ json: { results } });
       }
       return route.fulfill({ json: { reports: [], authorities: [], notifications: [] } });
     });
 
     const page = await context.newPage();
+    await page.goto(base);
+    const publicTotals = page.getByRole('region', { name: 'FixMyCity report totals' });
+    await publicTotals.getByText('27', { exact: true }).waitFor();
+    await publicTotals.getByText('5', { exact: true }).waitFor();
+    assert.equal(await page.getByRole('link', { name: 'See an example repair' }).count(), 0);
+    assert.equal(await page.getByLabel('Demo role switcher').count(), 0);
+    publicStatsAvailable = false;
+    await page.reload();
+    await publicTotals.getByText('Report totals are temporarily unavailable.').waitFor();
+    assert.equal(await publicTotals.locator('dd').count(), 0);
+    await page.goto(base + '/support');
+    await page.getByRole('heading', { name: 'Support & FAQ' }).waitFor();
+    assert.equal(await page.locator('a[href^="mailto:"]').count(), 0);
+    await page.getByText('FixMyCity currently has no public support email.', { exact: false }).waitFor();
+    await page.getByRole('searchbox', { name: 'Search help articles' }).fill('delete profile');
+    await page.getByText('1 matching question', { exact: true }).waitFor();
     const remember = page.getByRole('checkbox', { name: /Remember me/ });
     const signIn = async (account) => {
       await page.getByLabel('Email address', { exact: true }).fill(account + '@fixmycity.example');
@@ -441,6 +500,26 @@ test('remembers only opted-in citizens and lets staff retry a failed GIS refresh
     await page.waitForURL('**/app/feed');
     assert.equal(await page.evaluate(() => sessionStorage.getItem('token')), 'resident-session');
     assert.equal(await page.evaluate(() => localStorage.getItem('token')), null);
+    await page.setViewportSize({ width: 390, height: 844 });
+    const issueSearch = page.getByRole('searchbox', { name: 'Search issues or places' });
+    await issueSearch.fill('Palghar pothole');
+    await issueSearch.press('Enter');
+    await page.getByText(oldReport.description, { exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+
+    await page.goto(base + '/app/report');
+    const place = page.getByRole('searchbox', { name: 'Search for a report location' });
+    await place.fill('Palghar');
+    await page.getByRole('button', { name: 'Find', exact: true }).click();
+    await page.getByText('Location search is temporarily unavailable.', { exact: false }).waitFor();
+    locationMode = 'empty';
+    await place.press('Enter');
+    await page.getByText('No places found.', { exact: false }).waitFor();
+    locationMode = 'results';
+    await place.press('Enter');
+    await page.getByRole('button', { name: 'Palghar district, Maharashtra', exact: true }).click();
+    assert.equal(await page.getByLabel('Address or nearby landmark').inputValue(), 'Palghar district, Maharashtra');
+    await page.setViewportSize({ width: 1440, height: 900 });
 
     await page.goto(base + '/login');
     await remember.check();
@@ -469,14 +548,38 @@ test('remembers only opted-in citizens and lets staff retry a failed GIS refresh
     await page.goto(base + '/admin/analytics');
     await page.getByRole('heading', { name: 'Ward performance' }).waitFor();
     await page.getByText('Last updated at').waitFor();
+    await page.getByText('22 d 3 h 48 min', { exact: true }).waitFor();
+    await page.getByText('From submission to resolution · 2 reports with recorded dates').waitFor();
+    await page.getByText('No reports were submitted in the last 7 days.').waitFor();
     analyticsAvailable = false;
     await page.getByRole('button', { name: 'Refresh analytics' }).click();
     await page.getByRole('alert').filter({ hasText: 'Showing the last stats' }).waitFor();
     assert.equal(await page.getByText('Total reports', { exact: true }).isVisible(), true);
     analyticsAvailable = true;
+    analytics = { ...analytics, totalReports: 0, avgHours: null, timedResolutionCount: 0, resolutionRate: null, byStatus: {} };
     await page.getByRole('button', { name: 'Try again' }).click();
     await page.getByRole('button', { name: 'Refresh analytics' }).waitFor();
+    await page.getByText('No recorded resolution timing available.').waitFor();
+    assert.equal(await page.getByText('22 d 3 h 48 min', { exact: true }).count(), 0);
+    assert.equal(await page.getByText('0%', { exact: true }).count(), 0);
     assert.equal(await page.getByRole('alert').count(), 0);
+    analyticsAvailable = false;
+    await page.goto(base + '/admin');
+    await page.getByText('Ticket totals unavailable').waitFor();
+    await page.getByRole('button', { name: '— All Tickets' }).waitFor();
+    const summaryRequestsBeforeSearch = analyticsRequests;
+    await page.setViewportSize({ width: 390, height: 844 });
+    const queueSearch = page.getByRole('searchbox', { name: 'Search tickets' });
+    await queueSearch.fill('#00000001');
+    const searchedQueue = page.waitForRequest((request) => {
+      const url = new URL(request.url());
+      return url.pathname === '/api/reports' && url.searchParams.get('q') === '#00000001';
+    });
+    await queueSearch.press('Enter');
+    await searchedQueue;
+    await page.getByText('0 matching tickets', { exact: true }).waitFor();
+    assert.equal(analyticsRequests, summaryRequestsBeforeSearch);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   } finally {
     await browser?.close();
     await server.close();

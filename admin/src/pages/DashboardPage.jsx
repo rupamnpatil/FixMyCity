@@ -1,8 +1,7 @@
-import React, { useEffect, useState, useMemo, useRef } from 'react';
+import React, { useCallback, useEffect, useState, useMemo, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { motion, useReducedMotion } from 'framer-motion';
 import {
-  Search,
   Map as MapIcon,
   Table as TableIcon,
   Columns,
@@ -35,6 +34,7 @@ import ReportMap from '../components/ReportMap';
 import ReportCard from '../components/ReportCard';
 import StatusBadge from '../components/StatusBadge';
 import SkeletonList from '../components/SkeletonList';
+import SearchField from '../components/SearchField';
 import { getTicketAge } from '../utils/timeAgo';
 import {
   CATEGORIES,
@@ -64,7 +64,7 @@ export default function DashboardPage() {
   // Pagination & server filters
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
-  const [totalCount, setTotalCount] = useState(0);
+  const [matchingCount, setMatchingCount] = useState(null);
   const [loadedQueueKey, setLoadedQueueKey] = useState(null);
 
   // Filters
@@ -99,31 +99,50 @@ export default function DashboardPage() {
 
   // Real-time New Report Toast & Stable Database Summary Counts
   const [liveToast, setLiveToast] = useState(null);
-  const [summaryCounts, setSummaryCounts] = useState(null);
+  const [summaryCounts, setSummaryCounts] = useState(undefined);
   const fetchSeqRef = useRef(0);
+  const queueRequest = useRef(null);
+  const contextRequest = useRef(null);
   const realtimeReload = useRef(null);
   const currentQueueKey = useRef(queueKey);
 
   useEffect(() => {
-    const timer = setTimeout(() => { setSettledSearch(search); setPage(1); }, 250);
+    const timer = setTimeout(() => {
+      if (search.trim() === settledSearch) return;
+      setSettledSearch(search.trim());
+      setPage(1);
+    }, 300);
     return () => clearTimeout(timer);
-  }, [search]);
+  }, [search, settledSearch]);
   useEffect(() => () => clearTimeout(realtimeReload.current), []);
   useEffect(() => () => { if (proofPreview) URL.revokeObjectURL(proofPreview); }, [proofPreview]);
 
-  const fetchSummaryCounts = async () => {
-    try {
-      const res = await client.get('/reports/analytics');
-      if (res.data?.analytics) {
-        setSummaryCounts(res.data.analytics);
-      }
-    } catch {
-      // fallback silently to loaded list stats
-    }
-  };
+  const fetchQueueContext = useCallback(() => {
+    contextRequest.current?.abort();
+    const controller = new AbortController();
+    contextRequest.current = controller;
+    const options = { signal: controller.signal };
+    client.get('/authorities', options).then(({ data }) => {
+      if (!controller.signal.aborted && Array.isArray(data?.authorities)) setAuthorities(data.authorities);
+    }).catch(() => {});
+    client.get('/reports/analytics', options).then(({ data }) => {
+      if (!controller.signal.aborted) setSummaryCounts(data?.analytics ?? null);
+    }).catch(() => {
+      if (!controller.signal.aborted) setSummaryCounts(null);
+    });
+  }, []);
 
-  const fetchReports = async (isManual = false, targetPage = page) => {
+  useEffect(() => {
+    fetchQueueContext();
+    return () => contextRequest.current?.abort();
+  }, [fetchQueueContext]);
+
+  const fetchReports = async (isManual = false, targetPage = page, refreshContext = true) => {
     const seq = ++fetchSeqRef.current;
+    queueRequest.current?.abort();
+    const controller = new AbortController();
+    queueRequest.current = controller;
+    if (refreshContext) fetchQueueContext();
     if (isManual) setRefreshing(true);
     setLoadError('');
     try {
@@ -136,30 +155,27 @@ export default function DashboardPage() {
       if (settledSearch.trim()) params.q = settledSearch.trim();
       params.sort = sortBy;
 
-      const [reportsRes, authRes] = await Promise.all([
-        client.get('/reports', { params }),
-        client.get('/authorities'),
-        fetchSummaryCounts(),
-      ]);
-      if (seq !== fetchSeqRef.current) return;
+      const reportsRes = await client.get('/reports', { params, signal: controller.signal });
+      if (controller.signal.aborted || seq !== fetchSeqRef.current) return;
 
-      const nextReports = reportsRes.data.reports || [];
+      const nextReports = reportsRes.data?.reports;
+      if (!Array.isArray(nextReports)) throw new Error('Missing report queue');
       const visibleIds = new Set(nextReports.map((report) => report._id));
       setReports(nextReports);
       setLoadedQueueKey(queueKey);
       setSelectedIds((ids) => ids.filter((id) => visibleIds.has(id)));
-      setTotalCount(reportsRes.data.totalCount ?? nextReports.length);
+      setMatchingCount(reportsRes.data.totalCount ?? null);
       setTotalPages(reportsRes.data.totalPages ?? 1);
       if (targetPage > (reportsRes.data.totalPages ?? 1)) setPage(reportsRes.data.totalPages ?? 1);
-      setAuthorities(authRes.data.authorities || []);
 
       setSelected((current) => current ? nextReports.find((row) => row._id === current._id) || current : current);
     } catch (err) {
-      if (seq === fetchSeqRef.current) {
+      if (!controller.signal.aborted && seq === fetchSeqRef.current) {
+        setMatchingCount(null);
         setLoadError(err.response?.data?.message || 'Unable to load the report queue.');
       }
     } finally {
-      if (seq === fetchSeqRef.current) {
+      if (!controller.signal.aborted && seq === fetchSeqRef.current) {
         setLoading(false);
         setRefreshing(false);
       }
@@ -170,7 +186,9 @@ export default function DashboardPage() {
     clearTimeout(realtimeReload.current);
     currentQueueKey.current = queueKey;
     setSelectedIds([]);
-    fetchReports(false, page);
+    setLoading(true);
+    void fetchReports(false, page, false);
+    return () => queueRequest.current?.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [queueKey]);
 
@@ -266,29 +284,16 @@ export default function DashboardPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filtered, selected, previewPhoto]);
 
-  const stats = useMemo(() => {
-    if (summaryCounts) {
-      return {
-        total: summaryCounts.totalReports || 0,
-        submitted: summaryCounts.byStatus?.submitted || 0,
-        assigned: summaryCounts.byStatus?.assigned || 0,
-        progress: summaryCounts.byStatus?.in_progress || 0,
-        resolved: summaryCounts.byStatus?.resolved || 0,
-        flagged: summaryCounts.flaggedCount || 0,
-        overdue: summaryCounts.overdueCount || 0,
-      };
-    }
-    const total = reports.length;
-    const submitted = reports.filter((r) => r.status === 'submitted').length;
-    const assigned = reports.filter((r) => r.status === 'assigned').length;
-    const progress = reports.filter((r) => r.status === 'in_progress').length;
-    const resolved = reports.filter((r) => r.status === 'resolved').length;
-    const flagged = reports.filter((r) => r.flags?.length > 0).length;
-    const overdue = reports.filter(
-      (r) => getTicketAge(r.createdAt, r.status).tone === 'overdue'
-    ).length;
-    return { total, submitted, assigned, progress, resolved, flagged, overdue };
-  }, [summaryCounts, reports]);
+  const statusCounts = summaryCounts?.byStatus;
+  const stats = {
+    total: summaryCounts?.totalReports ?? '—',
+    submitted: statusCounts ? statusCounts.submitted ?? 0 : '—',
+    assigned: statusCounts ? statusCounts.assigned ?? 0 : '—',
+    progress: statusCounts ? statusCounts.in_progress ?? 0 : '—',
+    resolved: statusCounts ? statusCounts.resolved ?? 0 : '—',
+    flagged: summaryCounts?.flaggedCount ?? '—',
+    overdue: summaryCounts?.overdueCount ?? '—',
+  };
 
   const handleQuickInlineStatus = async (reportId, newStatus) => {
     try {
@@ -543,6 +548,7 @@ export default function DashboardPage() {
     <div className="civic-queue flex h-full flex-col bg-[#f2f5fb]">
       <div className="atlas-desk-heading flex shrink-0 items-center justify-between gap-3 px-3 pt-3 sm:px-5 sm:pt-4">
         <h1 className="civic-page-heading">{t('nav.operations')}</h1>
+        {!loading && summaryCounts === null && <span role="status" className="text-xs text-slate-600">Ticket totals unavailable</span>}
       </div>
       {/* Compact Command Metric Filter Ribbon */}
       <div className="atlas-desk-band flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#dce4f2] px-3 py-2 sm:gap-3 sm:px-5">
@@ -550,7 +556,7 @@ export default function DashboardPage() {
           <FilterChip
             active={!filterStatus && !filterFlagged && !filterOverdue}
             label="All Tickets"
-            count={stats.total || totalCount}
+            count={stats.total}
             onClick={() => {
               setFilterStatus('');
               setFilterFlagged(false);
@@ -684,16 +690,9 @@ export default function DashboardPage() {
 
       {/* Search, Ward Filter & Utilities Bar */}
       <div className="civic-queue-filters px-5 py-2 bg-[#f2f5fb] flex items-center gap-2 flex-wrap shrink-0">
-        <div className="relative flex-1 min-w-[200px] max-w-sm">
-          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
-          <input
-            type="search"
-            aria-label="Search tickets"
-            placeholder="Search ID, address, description, citizen..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            className="w-full bg-white border border-slate-200 rounded-lg pl-8 pr-3 py-1.5 text-xs font-medium text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0B1F3A]"
-          />
+        <div className="w-full min-w-0 lg:w-auto lg:min-w-[235px] lg:max-w-lg lg:flex-1">
+          <SearchField label="Search tickets" placeholder="Ticket ID, issue or place" value={search} onChange={setSearch}
+            onSubmit={() => { setSettledSearch(search.trim()); setPage(1); }} />
         </div>
 
         <select
@@ -746,6 +745,11 @@ export default function DashboardPage() {
         </select>
 
         {loadError && <p role="alert" className="w-full rounded-lg bg-red-50 px-3 py-2 text-sm text-red-800">{loadError} <button type="button" onClick={() => fetchReports(true)} className="font-bold underline">Try again</button></p>}
+        {search.trim() && !loadError && <p role="status" className="w-full text-sm text-slate-600 lg:w-auto">
+          {loading || search.trim() !== settledSearch || loadedQueueKey !== queueKey
+            ? 'Searching tickets…'
+            : matchingCount === null ? '' : `${matchingCount.toLocaleString('en-IN')} matching ${matchingCount === 1 ? 'ticket' : 'tickets'}`}
+        </p>}
         <div className="ml-auto flex items-center gap-2">
           <div className="inline-flex items-center gap-1 bg-white border border-slate-200 rounded-lg px-1.5 py-1 text-[11px] font-bold text-slate-600 tabular-nums">
             <button

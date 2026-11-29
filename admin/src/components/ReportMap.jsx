@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useRef } from 'react';
+import React, { useCallback, useEffect, useMemo, useState, useRef } from 'react';
 import {
   MapContainer,
   TileLayer,
@@ -10,7 +10,6 @@ import {
   useMap,
 } from 'react-leaflet';
 import {
-  Search,
   Layers,
   MapPin,
   User,
@@ -23,6 +22,7 @@ import 'leaflet/dist/leaflet.css';
 import StatusBadge from './StatusBadge';
 import { CATEGORY_LABEL } from '../utils/categories';
 import { demoMode } from '../services/config';
+import LocationSearch from './LocationSearch';
 
 const STATUS_COLOR = {
   submitted: '#D97706',
@@ -95,15 +95,15 @@ function FitBounds({ reports, selected, mapTarget }) {
   const hasFittedRef = useRef(false);
 
   useEffect(() => {
+    if (mapTarget && Number.isFinite(mapTarget.lat) && Number.isFinite(mapTarget.lng)) {
+      map.flyTo([mapTarget.lat, mapTarget.lng], mapTarget.zoom || 13, { duration: 0.9 });
+      return;
+    }
+
     if (selected && selected.location?.coordinates?.length === 2) {
       map.flyTo([selected.location.coordinates[1], selected.location.coordinates[0]], 16, {
         duration: 0.9,
       });
-      return;
-    }
-
-    if (mapTarget && mapTarget.lat && mapTarget.lng) {
-      map.flyTo([mapTarget.lat, mapTarget.lng], mapTarget.zoom || 13, { duration: 0.9 });
       return;
     }
 
@@ -147,10 +147,7 @@ export default function ReportMap({
   selected,
   onSelect,
   mapTarget,
-  onMapSearch,
 }) {
-  const [searchQuery, setSearchQuery] = useState('');
-  const [searching, setSearching] = useState(false);
   const [localTarget, setLocalTarget] = useState(null);
   const [showWards, setShowWards] = useState(true);
 
@@ -160,86 +157,35 @@ export default function ReportMap({
     }
   }, [selected?._id]);
 
-  const validReports = (reports || []).filter(
+  const validReports = useMemo(() => (reports || []).filter(
     (r) => r.location?.coordinates && r.location.coordinates.length === 2
-  );
-
-  const handleSearch = async (e) => {
-    e?.preventDefault();
-    if (!searchQuery.trim()) return;
-
-    const q = searchQuery.toLowerCase().trim();
-    const matched = validReports.find(
-      (r) =>
-        r.address?.toLowerCase().includes(q) ||
-        r.authorityId?.name?.toLowerCase().includes(q) ||
-        r.description?.toLowerCase().includes(q)
-    );
-
-    if (matched) {
-      setLocalTarget({
-        lat: matched.location.coordinates[1],
-        lng: matched.location.coordinates[0],
-        zoom: 15,
-      });
-      onSelect?.(matched);
-      return;
-    }
-
-    setSearching(true);
-    try {
-      const res = await fetch(
-        `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(
-          searchQuery.trim()
-        )}&limit=5&countrycodes=in`,
-        {
-          headers: {
-            'User-Agent': 'FixMyCity-AdminPortal/1.0 (contact: support@fixmycity.in)',
-            Accept: 'application/json',
-          },
-        }
-      );
-      const data = await res.json();
-      if (data && data.length > 0) {
-        const item = data[0];
-        setLocalTarget({
-          lat: parseFloat(item.lat),
-          lng: parseFloat(item.lon),
-          zoom: 13,
-        });
-        onMapSearch?.(searchQuery.trim());
-      }
-    } catch (err) {
-      console.log('Map geocoding failed', err);
-    } finally {
-      setSearching(false);
-    }
-  };
+  ), [reports]);
+  const findLocal = useCallback((query) => {
+    const words = query.toLowerCase().split(/[\s,]+/).filter(Boolean);
+    return validReports.filter((report) => {
+      const text = [report.address, report.authorityId?.name, report.description].join(' ').toLowerCase();
+      return words.length && words.every((word) => text.includes(word));
+    }).slice(0, 5).map((report) => ({
+      id: report._id,
+      label: report.address ? `${report.description} · ${report.address}` : report.description,
+      report,
+    }));
+  }, [validReports]);
 
   return (
     <div className="w-full h-full relative">
       {/* Floating Search & District Jumps (positioned cleanly above map tiles, zero zoom-control overlap) */}
       <div className="absolute top-3 left-3 right-3 z-[1001] flex items-center gap-2 flex-wrap pointer-events-none">
-        <form
-          onSubmit={handleSearch}
-          className="pointer-events-auto bg-white/95 backdrop-blur-md rounded-xl shadow-md border border-slate-200 p-1.5 flex items-center gap-2"
-        >
-          <Search className="w-3.5 h-3.5 text-slate-400 ml-1.5 shrink-0" />
-          <input
-            type="text"
-            placeholder="Jump to locality or address..."
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            className="text-xs outline-none w-44 sm:w-52 font-medium text-slate-800 placeholder-slate-400 py-1 bg-transparent"
-          />
-          <button
-            type="submit"
-            disabled={searching}
-            className="bg-[#0B1F3A] text-white text-[10px] font-bold uppercase px-3 py-1.5 rounded-lg hover:bg-[#132E53] transition disabled:opacity-50 cursor-pointer shrink-0"
-          >
-            {searching ? '...' : 'Jump'}
-          </button>
-        </form>
+        <div className="pointer-events-auto w-full max-w-sm rounded-xl border border-slate-200 bg-white/95 p-2 shadow-md backdrop-blur-md">
+          <LocationSearch label="Search the operations map" findLocal={findLocal} onSelect={(result) => {
+            if (result.report) {
+              setLocalTarget(null);
+              onSelect?.(result.report);
+            } else {
+              setLocalTarget({ lat: result.lat, lng: result.lng, zoom: 14 });
+            }
+          }} />
+        </div>
 
         <div className="pointer-events-auto hidden md:flex items-center gap-1 bg-white/95 backdrop-blur-md p-1 rounded-xl shadow-md border border-slate-200">
           {QUICK_DISTRICTS.map((d) => (

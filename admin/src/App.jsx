@@ -14,7 +14,7 @@ import { demoMode } from './services/config';
 const CitizenApp = lazy(() => import('./citizen/CitizenApp'));
 const AdminApp = lazy(() => import('./pages/AdminApp'));
 const LandingPage = lazy(() => import('./pages/LandingPage'));
-const DemoRoleSwitcher = lazy(() => import('./components/DemoRoleSwitcher'));
+const DemoRoleSwitcher = import.meta.env.MODE === 'demo' ? lazy(() => import('./components/DemoRoleSwitcher')) : null;
 
 const RouteLoader = () => (
   <div className="min-h-screen flex items-center justify-center bg-[#F4F6F9]">

@@ -7,8 +7,7 @@ const Announcement = require('../models/Announcement');
 
 /**
  * Guarded database seeder for local development only.
- * Refuses to run when NODE_ENV === 'production' and requires either
- * `--confirm` CLI flag or `ALLOW_SEED=true` so it can never wipe a live DB by accident.
+ * Requires a loopback MongoDB server and explicit confirmation.
  */
 const assertSeedSafe = () => {
   const env = (process.env.NODE_ENV || 'development').toLowerCase();
@@ -24,6 +23,11 @@ const assertSeedSafe = () => {
   }
   if (!process.env.MONGO_URI) {
     console.error('❌ MONGO_URI is required to run seed.');
+    process.exit(1);
+  }
+  const localMongo = /^mongodb:\/\/(?:[^@/?#]+@)?(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/|\?|$)/i;
+  if (!localMongo.test(process.env.MONGO_URI)) {
+    console.error('Seed aborted: MONGO_URI must point to a local MongoDB server.');
     process.exit(1);
   }
 };

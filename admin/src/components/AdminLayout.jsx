@@ -6,6 +6,7 @@ import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import useSocket from '../hooks/useSocket';
 import NotificationBell from './NotificationBell';
+import { demoMode } from '../services/config';
 
 const NAV = [
   { to: '/admin', label: 'operations', icon: LayoutDashboard, end: true },
@@ -78,7 +79,7 @@ export default function AdminLayout() {
         <div className="flex shrink-0 items-center gap-2 sm:gap-3">
           <div className={`hidden items-center gap-2 rounded-full px-3 py-1.5 text-sm font-semibold sm:inline-flex ${connected ? 'bg-emerald-50 text-emerald-800' : 'bg-slate-100 text-slate-600'}`}>
             <span className={`size-2 rounded-full ${connected ? 'bg-emerald-600' : 'bg-slate-400'}`} aria-hidden="true" />
-            <span>{connected ? 'Live dispatch' : 'Reconnecting'}</span>
+            <span>{demoMode ? 'Demo workspace' : connected ? 'Live updates connected' : 'Live updates disconnected'}</span>
           </div>
           <div className="hidden items-center gap-1.5 whitespace-nowrap font-mono text-xs font-semibold text-slate-600 lg:flex"><Clock size={14} aria-hidden="true" />{time} IST</div>
           <select aria-label="Workspace language" value={lang} onChange={(event) => setLanguage(event.target.value)} className="h-10 px-1 text-sm font-semibold sm:px-2">

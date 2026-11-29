@@ -2,6 +2,8 @@ import { useId, useState } from 'react';
 import { Check, ClipboardCheck, MapPin, Route } from 'lucide-react';
 import { useLanguage } from '../context/LanguageContext';
 import RepairComparison from './RepairComparison';
+import roadBefore from '../assets/demo/road-before.webp';
+import roadAfter from '../assets/demo/road-after.webp';
 
 const stages = [
   { id: 'submitted', icon: ClipboardCheck },
@@ -18,8 +20,8 @@ export default function ReportPreview() {
   return (
     <section id="repair-example" tabIndex={-1} aria-labelledby={headingId} className="atlas-report-preview">
       <RepairComparison
-        before="/demo/road-before.webp"
-        after={stage === 'resolved' ? '/demo/road-after.webp' : undefined}
+        before={roadBefore}
+        after={stage === 'resolved' ? roadAfter : undefined}
         label={t(stage === 'resolved' ? 'preview.compare' : 'preview.reportedPhoto')}
         priority
         showViews
