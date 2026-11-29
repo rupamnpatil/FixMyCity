@@ -1,13 +1,14 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { MapContainer, TileLayer, CircleMarker, Marker, Popup, Tooltip, useMapEvents } from 'react-leaflet';
+import { MapContainer, TileLayer, CircleMarker, Marker, Popup, Tooltip, useMap, useMapEvents } from 'react-leaflet';
 import 'leaflet/dist/leaflet.css';
-import { Plus, MapPin } from 'lucide-react';
+import { Crosshair, LoaderCircle, Plus, MapPin } from 'lucide-react';
 import client from '../api/client';
 import useSocket from '../hooks/useSocket';
 import { demoMode } from '../services/config';
 import { useLanguage } from '../context/LanguageContext';
 import { CATEGORY_EMOJI, STATUS_COLORS } from '../utils/civicConstants';
+import { issueLocationIcon } from '../utils/issueLocationIcon';
 
 function ClickPinHandler({ onSelect }) {
   useMapEvents({
@@ -16,6 +17,17 @@ function ClickPinHandler({ onSelect }) {
     },
   });
   return null;
+}
+
+function CurrentLocation({ position }) {
+  const map = useMap();
+
+  useEffect(() => {
+    map.setView(position, Math.max(16, map.getZoom()), { animate: false });
+  }, [map, position]);
+
+  return <CircleMarker center={position} radius={9} interactive={false} className="civic-current-location"
+    pathOptions={{ color: '#fff', weight: 3, fillColor: '#1d4ed8', fillOpacity: 1 }} />;
 }
 
 function ReportMarkers({ reports, getCategoryLabel, getStatusLabel }) {
@@ -57,11 +69,38 @@ function ReportMarkers({ reports, getCategoryLabel, getStatusLabel }) {
 }
 
 export default function CitizenMapPage() {
-  const { getCategoryLabel, getStatusLabel } = useLanguage();
+  const { t, getCategoryLabel, getStatusLabel } = useLanguage();
   const navigate = useNavigate();
   const [reports, setReports] = useState([]);
   const [draftPin, setDraftPin] = useState(null);
   const [loadError, setLoadError] = useState(false);
+  const [gpsPosition, setGpsPosition] = useState(null);
+  const [gpsStatus, setGpsStatus] = useState('');
+  const gpsRequest = useRef(null);
+
+  useEffect(() => () => gpsRequest.current?.abort(), []);
+
+  const useCurrentLocation = () => {
+    if (!window.isSecureContext || !navigator.geolocation) {
+      setGpsStatus('unavailable');
+      return;
+    }
+    gpsRequest.current?.abort();
+    const request = new AbortController();
+    gpsRequest.current = request;
+    setGpsStatus('locating');
+    navigator.geolocation.getCurrentPosition(
+      ({ coords }) => {
+        if (request.signal.aborted) return;
+        setGpsPosition([coords.latitude, coords.longitude]);
+        setGpsStatus('located');
+      },
+      (error) => {
+        if (!request.signal.aborted) setGpsStatus(error.code === 1 ? 'denied' : 'failed');
+      },
+      { enableHighAccuracy: true, timeout: 10000 }
+    );
+  };
 
   useEffect(() => {
     client
@@ -99,9 +138,16 @@ export default function CitizenMapPage() {
 
       {loadError && <p role="alert" className="rounded-xl bg-red-50 p-3 text-sm text-red-800">Report markers could not load. The map can still be used to select a report location.</p>}
       <div className="civic-panel relative isolate h-[68dvh] overflow-hidden">
+        <button type="button" onClick={useCurrentLocation} disabled={gpsStatus === 'locating'}
+          className="absolute top-3 right-3 z-[500] inline-flex min-h-11 cursor-pointer items-center gap-2 rounded-xl border border-emerald-200 bg-white px-3 text-sm font-bold text-emerald-900 shadow-sm hover:bg-emerald-50 disabled:opacity-75">
+          {gpsStatus === 'locating' ? <LoaderCircle size={17} className="motion-safe:animate-spin" aria-hidden="true" />
+            : <Crosshair size={17} aria-hidden="true" />}
+          {t(gpsStatus === 'locating' ? 'liveMap.locating' : 'reportForm.gpsBtn')}
+        </button>
         <MapContainer
           center={demoMode ? [18.5204, 73.8567] : [19.4, 72.82]}
           zoom={demoMode ? 12 : 10}
+          className="z-0"
           style={{ width: '100%', height: '100%' }}
         >
           <TileLayer
@@ -116,9 +162,10 @@ export default function CitizenMapPage() {
           <ClickPinHandler onSelect={setDraftPin} />
 
           <ReportMarkers reports={valid} getCategoryLabel={getCategoryLabel} getStatusLabel={getStatusLabel} />
+          {gpsPosition && <CurrentLocation position={gpsPosition} />}
 
           {draftPin && (
-            <Marker position={draftPin}>
+            <Marker position={draftPin} icon={issueLocationIcon}>
               <Popup>
                 <div className="space-y-2">
                   <p className="text-xs font-bold text-[#0B1F3A] m-0 flex items-center gap-1">
@@ -140,6 +187,9 @@ export default function CitizenMapPage() {
           )}
         </MapContainer>
       </div>
+      {gpsStatus && gpsStatus !== 'locating' && (
+        <p role="status" className="civic-panel px-3 py-2 text-sm text-slate-700">{t(`liveMap.${gpsStatus}`)}</p>
+      )}
     </div>
   );
 }
