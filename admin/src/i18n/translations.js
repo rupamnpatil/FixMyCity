@@ -174,6 +174,15 @@ export const WEB_TRANSLATIONS = {
       failed: 'Your current location could not be found. Try again or tap the map to place a pin.',
       unavailable: 'GPS requires HTTPS and a browser that supports location access. You can still tap the map to place a pin.',
     },
+    camera: {
+      title: 'Report camera',
+      opening: 'Waiting for camera access…',
+      capture: 'Take photo',
+      close: 'Close camera',
+      denied: 'Camera access is blocked. Allow it in your browser or phone settings, or use Choose photo.',
+      unavailable: 'The camera could not open. Use your phone’s camera app and attach the picture with Choose photo.',
+      captureFailed: 'The photo could not be captured. Try again or use Choose photo.',
+    },
     reportForm: {
       title: 'Submit a Civic Issue',
       subtitle: 'Pin the exact location on the map and attach photo evidence',
@@ -383,6 +392,15 @@ export const WEB_TRANSLATIONS = {
       failed: 'आपका वर्तमान स्थान नहीं मिल सका। फिर से कोशिश करें या नक्शे पर टैप करें।',
       unavailable: 'GPS के लिए HTTPS और स्थान की सुविधा वाला ब्राउज़र चाहिए। पिन लगाने के लिए नक्शे पर टैप कर सकते हैं।',
     },
+    camera: {
+      title: 'शिकायत के लिए कैमरा',
+      opening: 'कैमरे की अनुमति का इंतज़ार है…',
+      capture: 'फ़ोटो लें',
+      close: 'कैमरा बंद करें',
+      denied: 'कैमरे की अनुमति बंद है। ब्राउज़र या फ़ोन की सेटिंग में अनुमति दें, या फ़ोटो चुनें इस्तेमाल करें।',
+      unavailable: 'कैमरा नहीं खुल सका। फ़ोन के कैमरा ऐप से तस्वीर लें और फ़ोटो चुनें से जोड़ें।',
+      captureFailed: 'फ़ोटो नहीं ली जा सकी। फिर कोशिश करें या फ़ोटो चुनें इस्तेमाल करें।',
+    },
     reportForm: {
       title: 'नागरिक समस्या दर्ज करें',
       subtitle: 'नक्शे पर सटीक स्थान पिन करें और फ़ोटो संलग्न करें',
@@ -591,6 +609,15 @@ export const WEB_TRANSLATIONS = {
       denied: 'स्थानाची परवानगी बंद आहे. ब्राउझरमध्ये परवानगी देऊन पुन्हा प्रयत्न करा किंवा नकाशावर टॅप करा.',
       failed: 'तुमचे सध्याचे ठिकाण मिळाले नाही. पुन्हा प्रयत्न करा किंवा नकाशावर टॅप करा.',
       unavailable: 'GPS साठी HTTPS आणि स्थान सुविधा असलेला ब्राउझर आवश्यक आहे. पिन लावण्यासाठी नकाशावर टॅप करा.',
+    },
+    camera: {
+      title: 'तक्रारीसाठी कॅमेरा',
+      opening: 'कॅमेऱ्याच्या परवानगीची वाट पाहत आहोत…',
+      capture: 'फोटो काढा',
+      close: 'कॅमेरा बंद करा',
+      denied: 'कॅमेऱ्याची परवानगी बंद आहे. ब्राउझर किंवा फोनच्या सेटिंगमध्ये परवानगी द्या, किंवा फोटो निवडा वापरा.',
+      unavailable: 'कॅमेरा उघडता आला नाही. फोनच्या कॅमेरा अॅपने फोटो काढा आणि फोटो निवडा वापरून जोडा.',
+      captureFailed: 'फोटो काढता आला नाही. पुन्हा प्रयत्न करा किंवा फोटो निवडा वापरा.',
     },
     reportForm: {
       title: 'नवीन नागरी तक्रार नोंदवा',
