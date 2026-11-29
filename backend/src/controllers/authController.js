@@ -208,7 +208,7 @@ exports.sendEmailOtp = async (req, res) => {
   }
 
   if (!isEmailGatewayConfigured()) {
-    return res.status(503).json({ success: false, message: 'Email verification is unavailable. Please contact support.' });
+    return res.status(503).json({ success: false, message: 'Email verification is currently unavailable. Try again later.' });
   }
 
   const otp = generateSixDigitOtp();
@@ -301,7 +301,7 @@ exports.forgotPassword = async (req, res) => {
 
   const normalizedEmail = email.trim().toLowerCase();
   if (!isEmailGatewayConfigured()) {
-    return res.status(503).json({ success: false, message: 'Password reset email is unavailable. Please contact support.' });
+    return res.status(503).json({ success: false, message: 'Password reset email is currently unavailable. Try again later.' });
   }
   const now = new Date();
   const otp = generateSixDigitOtp();

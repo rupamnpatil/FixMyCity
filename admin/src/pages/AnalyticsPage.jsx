@@ -11,7 +11,7 @@ import { CATEGORIES, STATUSES, STATUS_COLORS } from '../utils/categories';
 import { useLanguage } from '../context/LanguageContext';
 import useSocket from '../hooks/useSocket';
 
-function ChartPanel({ title, children, data }) {
+function ChartPanel({ title, children, data, emptyMessage = 'No reports in this view.' }) {
   return (
     <section className="civic-panel min-w-0 p-4 sm:p-5">
       <h2 className="text-lg font-bold text-slate-950">{title}</h2>
@@ -23,9 +23,18 @@ function ChartPanel({ title, children, data }) {
             <div key={label} className="flex justify-between gap-4 py-1"><dt>{label}</dt><dd className="font-mono">{count}</dd></div>
           ))}</dl>
         </details>
-      </> : <p className="py-16 text-center text-slate-600">No reports in this view yet.</p>}
+      </> : <p className="py-16 text-center text-slate-600">{data.length ? emptyMessage : 'Chart data unavailable.'}</p>}
     </section>
   );
+}
+
+function formatDuration(hours) {
+  const minutes = Math.round(Number(hours) * 60);
+  const days = Math.floor(minutes / 1440);
+  const remainingHours = Math.floor((minutes % 1440) / 60);
+  const remainingMinutes = minutes % 60;
+  return [days && `${days} d`, remainingHours && `${remainingHours} h`, remainingMinutes && `${remainingMinutes} min`]
+    .filter(Boolean).join(' ') || (Number(hours) > 0 ? '< 1 min' : '0 min');
 }
 
 export default function AnalyticsPage() {
@@ -66,14 +75,20 @@ export default function AnalyticsPage() {
   }, [load]);
   useSocket(load, load, load, undefined, undefined, undefined, load);
 
-  const categories = CATEGORIES.map(({ id }) => ({ label: getCategoryLabel(id), count: analytics?.byCategory?.[id] || 0 }));
-  const lifecycle = STATUSES.map((id) => ({ label: getStatusLabel(id), count: analytics?.byStatus?.[id] || 0, color: STATUS_COLORS[id] }));
-  const priority = ['high', 'medium', 'low'].map((id, index) => ({ label: id[0].toUpperCase() + id.slice(1), count: analytics?.byPriority?.[id] || 0, color: ['#dc2626', '#d97706', '#1d4ed8'][index] }));
+  const categories = analytics?.byCategory ? CATEGORIES.map(({ id }) => ({ label: getCategoryLabel(id), count: analytics.byCategory[id] ?? 0 })) : [];
+  const lifecycle = analytics?.byStatus ? STATUSES.map((id) => ({ label: getStatusLabel(id), count: analytics.byStatus[id] ?? 0, color: STATUS_COLORS[id] })) : [];
+  const priority = analytics?.byPriority ? ['high', 'medium', 'low'].map((id, index) => ({ label: id[0].toUpperCase() + id.slice(1), count: analytics.byPriority[id] ?? 0, color: ['#dc2626', '#d97706', '#1d4ed8'][index] })) : [];
   const week = (analytics?.last7 || []).map(({ date, day, count }) => ({ label: day || date, count }));
+  const timingCount = analytics?.timedResolutionCount;
+  const hasTiming = timingCount > 0 && analytics.avgHours != null && Number.isFinite(Number(analytics.avgHours));
   const metrics = analytics ? [
     ['Total reports', analytics.totalReports, ChartNoAxesCombined],
-    ['Resolution rate', `${analytics.resolutionRate}%`, Gauge],
-    ['Average resolution time', `${analytics.avgHours} hr`, Clock3],
+    ['Resolution rate', analytics.totalReports > 0 && Number.isFinite(analytics.resolutionRate)
+      ? (analytics.resolutionRate / 100).toLocaleString('en-IN', { style: 'percent', maximumFractionDigits: 2 }) : null, Gauge,
+    analytics.byStatus && analytics.totalReports > 0 ? `${analytics.byStatus.resolved ?? 0} of ${analytics.totalReports} marked resolved` : undefined],
+    ['Average resolution time', hasTiming ? formatDuration(analytics.avgHours) : null, Clock3,
+    hasTiming ? `From submission to resolution · ${timingCount} ${timingCount === 1 ? 'report' : 'reports'} with recorded dates`
+      : 'No recorded resolution timing available.'],
     ['Total upvotes', analytics.totalUpvotes, ThumbsUp],
     ['Flagged reports', analytics.flaggedCount, Flag],
   ] : [];
@@ -83,7 +98,7 @@ export default function AnalyticsPage() {
         <header className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h1 className="civic-page-heading">{t('nav.analytics')}</h1>
-            {updatedAt && <p className="mt-1 text-sm text-slate-600">Last updated at <time dateTime={updatedAt.toISOString()}>{updatedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time></p>}
+            {updatedAt && <p className="mt-1 text-sm text-slate-600">Last updated at <time dateTime={updatedAt.toISOString()}>{updatedAt.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' })} IST</time></p>}
           </div>
           <button type="button" onClick={load} disabled={refreshing} className="civic-button civic-button--secondary shrink-0 disabled:opacity-60">
             <RefreshCw size={17} className={refreshing ? 'motion-safe:animate-spin' : ''} aria-hidden="true" />
@@ -97,17 +112,19 @@ export default function AnalyticsPage() {
         )}
         {!analytics && refreshing && <div aria-hidden="true"><SkeletonList count={4} heightClass="h-24" /></div>}
         {analytics && <>
+          <h2 className="text-sm font-semibold text-slate-700">All-time report totals</h2>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-            {metrics.map(([label, value, Icon]) => (
+            {metrics.map(([label, value, Icon, detail]) => (
               <div key={label} className="civic-panel p-4">
                 <Icon size={19} className="text-blue-700" aria-hidden="true" />
-                <p className="mt-3 font-mono text-2xl font-bold">{value}</p>
+                <p className="mt-3 font-mono text-2xl font-bold">{value ?? '—'}</p>
                 <p className="text-sm text-slate-600">{label}</p>
+                {detail && <p className="mt-1 text-xs text-slate-600">{detail}</p>}
               </div>
             ))}
           </div>
           <div className="grid gap-4 lg:grid-cols-2">
-            <ChartPanel title="Reports received over seven days" data={week}>
+            <ChartPanel title="Reports received in the last 7 days (IST)" data={week} emptyMessage="No reports were submitted in the last 7 days.">
               <ResponsiveContainer>
                 <AreaChart data={week}>
                   <CartesianGrid strokeDasharray="4 4" vertical={false} />
@@ -146,12 +163,14 @@ export default function AnalyticsPage() {
             <h2 className="text-lg font-bold">Ward performance</h2>
             <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
               {(analytics.wardBreakdown || []).map((ward) => {
-                const rate = ward.total ? Math.round(100 * ward.resolved / ward.total) : 0;
+                const rate = ward.total ? ward.resolved / ward.total : null;
                 return <article key={ward.id || ward.name} className="space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-4">
                   <h3 className="font-bold">{ward.name}</h3>
-                  <p className="text-sm text-slate-600">{ward.department}</p>
-                  <progress aria-label={`${ward.name} resolution rate`} value={rate} max={100} className="block h-2 w-full accent-emerald-600" />
-                  <p className="text-sm text-slate-700">{ward.resolved} of {ward.total} resolved · {rate}%</p>
+                  {ward.department && <p className="text-sm text-slate-600">{ward.department}</p>}
+                  {rate === null ? <p className="text-sm text-slate-700">No reports</p> : <>
+                    <progress aria-label={`${ward.name} resolution rate`} value={rate} max={1} className="block h-2 w-full accent-emerald-600" />
+                    <p className="text-sm text-slate-700">{ward.resolved} of {ward.total} marked resolved</p>
+                  </>}
                 </article>;
               })}
             </div>

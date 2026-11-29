@@ -1,7 +1,7 @@
 import axios, { AxiosError, type AxiosAdapter } from 'axios';
 import { clearSessionStorage, demoMode, sessionKeys, sessionStore } from './config';
 
-const demoAdapter: AxiosAdapter = async (config) => {
+const demoAdapter: AxiosAdapter | undefined = import.meta.env.MODE === 'demo' ? async (config) => {
   const { demoRequest, DemoError } = await import('./demo');
   const uri = axios.getUri(config);
   const url = new URL(uri, 'https://demo.fixmycity.example');
@@ -19,7 +19,7 @@ const demoAdapter: AxiosAdapter = async (config) => {
       status: error.status, statusText: error.message, headers: {}, config,
     });
   }
-};
+} : undefined;
 
 const client = axios.create({
   baseURL: demoMode ? '/api' : import.meta.env.VITE_API_URL || 'http://localhost:5000/api',

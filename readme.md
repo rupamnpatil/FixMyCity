@@ -219,7 +219,7 @@ CLOUDINARY_API_SECRET=your_api_secret
 CLIENT_URL=*
 ```
 
-For a disposable development database, set `SEED_ADMIN_PASSWORD`, `SEED_OFFICER_PASSWORD`, and `SEED_CITIZEN_PASSWORD` in `backend/.env`. Confirm the database name before running the seed command, which replaces existing records.
+For a disposable development database on your machine, set `MONGO_URI` to its local address and set `SEED_ADMIN_PASSWORD`, `SEED_OFFICER_PASSWORD`, and `SEED_CITIZEN_PASSWORD` in `backend/.env`. Confirm the database name before running the seed command, which replaces existing records.
 
 ```bash
 npm run seed -- --confirm

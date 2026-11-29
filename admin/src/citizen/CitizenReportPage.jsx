@@ -5,7 +5,6 @@ import {
   Crosshair,
   ImagePlus,
   MapPin,
-  Search,
   AlertTriangle,
   ThumbsUp,
   Send,
@@ -15,6 +14,7 @@ import { MapContainer, TileLayer, Marker, useMapEvents, useMap } from 'react-lea
 import 'leaflet/dist/leaflet.css';
 import client from '../api/client';
 import { demoMode } from '../services/config';
+import LocationSearch from '../components/LocationSearch';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { useToast } from '../context/ToastContext';
@@ -92,9 +92,6 @@ export default function CitizenReportPage() {
   const [previewUrl, setPreviewUrl] = useState('');
   const [preparingPhoto, setPreparingPhoto] = useState(false);
   const [photoError, setPhotoError] = useState('');
-  const [searchQuery, setSearchQuery] = useState('');
-  const [searchResults, setSearchResults] = useState([]);
-  const [locationSearchFeedback, setLocationSearchFeedback] = useState('');
   const [nearbyMatch, setNearbyMatch] = useState(null);
   const [submitting, setSubmitting] = useState(false);
   const locationSearchInput = useRef(null);
@@ -108,24 +105,6 @@ export default function CitizenReportPage() {
     return () => URL.revokeObjectURL(url);
   }, [photoFile]);
   useEffect(() => () => { pinRevision.current += 1; }, []);
-  useEffect(() => {
-    if (!demoMode && import.meta.env.VITE_ADDRESS_AUTOCOMPLETE !== 'true') return;
-    const q = searchQuery.trim();
-    if (q.length < 3) return;
-    const controller = new AbortController();
-    const timer = setTimeout(() => {
-      client.get('/reports/search/locations', { params: { q, autocomplete: 'true' }, signal: controller.signal })
-        .then(({ data }) => {
-          if (controller.signal.aborted) return;
-          setSearchResults(data?.results || []);
-          setLocationSearchFeedback(data?.results?.length ? '' : 'No matching locations.');
-        })
-        .catch((error) => {
-          if (!controller.signal.aborted) setLocationSearchFeedback(error.response?.data?.message || 'Location suggestions could not load.');
-        });
-    }, 350);
-    return () => { clearTimeout(timer); controller.abort(); };
-  }, [searchQuery]);
 
   // Look up an address only after a pin is chosen.
   useEffect(() => {
@@ -199,18 +178,6 @@ export default function CitizenReportPage() {
     );
   };
 
-  const handleSearch = async () => {
-    if (searchQuery.trim().length < 2) return;
-    try {
-      const res = await client.get(
-        `/reports/search/locations?q=${encodeURIComponent(searchQuery.trim())}`
-      );
-      setSearchResults(res.data?.results || []);
-      setLocationSearchFeedback(res.data?.results?.length ? '' : 'No matching locations.');
-    } catch {
-      showToast('Location search unavailable.', 'error');
-    }
-  };
 
   const acceptPhoto = (file, sourceSize = file.size) => {
     if (file.size > MAX_PHOTO_BYTES) {
@@ -406,53 +373,11 @@ export default function CitizenReportPage() {
           </div>
         </div>
 
-        <div className="flex gap-2">
-          <input
-            ref={locationSearchInput}
-            type="search"
-            aria-label="Search for a report location"
-            value={searchQuery}
-            onChange={(e) => {
-              setSearchQuery(e.target.value);
-              setSearchResults([]);
-              setLocationSearchFeedback('');
-            }}
-            onKeyDown={(e) => e.key === 'Enter' && (e.preventDefault(), handleSearch())}
-            placeholder="Search street, station, landmark..."
-            className="min-h-10 min-w-0 flex-1 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-base"
-          />
-          <button
-            type="button"
-            onClick={handleSearch}
-            className="px-3.5 py-2 rounded-xl bg-[#0B1F3A] text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
-          >
-            <Search className="w-3.5 h-3.5" />
-            <span>Find</span>
-          </button>
-        </div>
-        {locationSearchFeedback && <p role="status" className="text-sm text-slate-600">{locationSearchFeedback}</p>}
-
-        {searchResults.length > 0 && (
-          <div className="bg-slate-50 border border-slate-200 rounded-xl divide-y divide-slate-200 max-h-40 overflow-y-auto">
-            {searchResults.slice(0, 5).map((r) => (
-              <button
-                key={r.id}
-                type="button"
-                onClick={() => {
-                  const next = [r.lat, r.lng];
-                  choosePosition(next, r.label);
-                  setFlyTarget(next);
-                  setSearchQuery('');
-                  setSearchResults([]);
-                  setLocationSearchFeedback('');
-                }}
-                className="w-full text-left px-3 py-2 text-xs hover:bg-white cursor-pointer"
-              >
-                {r.label}
-              </button>
-            ))}
-          </div>
-        )}
+        <LocationSearch label="Search for a report location" inputRef={locationSearchInput} autocomplete onSelect={(result) => {
+          const next = [result.lat, result.lng];
+          choosePosition(next, result.label);
+          setFlyTarget(next);
+        }} />
 
         <div className="isolate h-64 overflow-hidden rounded-xl border border-slate-200 lg:h-72">
           <MapContainer

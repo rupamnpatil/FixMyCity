@@ -60,6 +60,79 @@ test('GIS analytics uses aggregation expressions for overdue and open reports', 
   assert.deepEqual(overview[0].$group.overdueCount.$sum.$cond[0].$and[0], openStatus);
   assert.deepEqual(byWard[0].$group.open.$sum.$cond[0], openStatus);
   assert.equal(res.body.analytics.totalReports, 0);
+  assert.equal(res.body.analytics.avgHours, null);
+  assert.equal(res.body.analytics.timedResolutionCount, 0);
+  assert.equal(res.body.analytics.resolutionRate, null);
+  assert.equal(res.body.analytics.last7.length, 7);
+  assert.equal(res.body.analytics.last7.every(({ count }) => count === 0), true);
+});
+
+test('GIS analytics averages only recorded resolution timestamps and buckets report dates in India time', async (t) => {
+  const aggregate = t.mock.method(Report, 'aggregate', async (pipeline) => {
+    const facet = pipeline[1].$facet;
+    const start = facet.last7Days[0].$match.createdAt.$gte;
+    const date = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Kolkata' }).format(start);
+    return [{
+      overview: [{ totalReports: 3, totalUpvotes: 11, flaggedCount: 0, overdueCount: 0 }],
+      byStatus: [{ _id: 'resolved', count: 3 }],
+      last7Days: [{ _id: date, count: 1 }],
+      resolutionTiming: [{ totalMs: 2 * 531.8 * 3600000, count: 2 }],
+    }];
+  });
+  t.mock.method(Authority, 'find', () => ({ select: () => ({ lean: async () => [] }) }));
+  const res = makeRes();
+  await reportController.getReportAnalytics({ user: { role: 'admin' } }, res);
+
+  const { last7Days, resolutionTiming } = aggregate.mock.calls[0].arguments[0][1].$facet;
+  const weekStart = last7Days[0].$match.createdAt.$gte;
+  assert.equal(weekStart.toISOString().slice(11), '18:30:00.000Z');
+  assert.equal(last7Days[1].$group._id.$dateToString.timezone, 'Asia/Kolkata');
+  assert.deepEqual(resolutionTiming[0].$match, { status: 'resolved', createdAt: { $type: 'date' }, resolvedAt: { $type: 'date' } });
+  assert.deepEqual(resolutionTiming[2].$match, { durationMs: { $gte: 0 } });
+  assert.equal(res.body.analytics.avgHours, 531.8);
+  assert.equal(res.body.analytics.timedResolutionCount, 2);
+  assert.equal(res.body.analytics.resolutionRate, 100);
+  assert.equal(res.body.analytics.last7[0].count, 1);
+});
+
+test('report search matches separate terms before pagination and keeps ward and phone access scoped', async (t) => {
+  const wardId = '64d000000000000000000001';
+  const query = { populate() { return this; }, sort() { return this; }, skip() { return this; }, limit() { return this; }, then(resolve) { resolve([]); } };
+  const reportFind = t.mock.method(Report, 'find', () => query);
+  t.mock.method(Report, 'countDocuments', async () => 0);
+  const users = t.mock.method(User, 'find', () => ({ distinct: async () => [] }));
+  t.mock.method(Authority, 'find', () => ({ distinct: async () => [] }));
+
+  await reportController.getFeed({ query: { q: 'Palghar, pothole', status: 'submitted', page: '3' } }, makeRes());
+  const citizenFilter = reportFind.mock.calls[0].arguments[0];
+  assert.equal(citizenFilter.status, 'submitted');
+  assert.equal(citizenFilter.$and.length, 2);
+  assert.deepEqual(citizenFilter.$and[0].$or[1], { address: /palghar/i });
+  assert.deepEqual(citizenFilter.$and[1].$or[2], { category: /pothole/i });
+  assert.deepEqual(users.mock.calls[0].arguments[0], { name: /palghar/i });
+
+  await reportController.getAllReports({ user: { authorityId: wardId }, query: { q: '#00000001' } }, makeRes());
+  const adminFilter = reportFind.mock.calls[1].arguments[0];
+  assert.equal(adminFilter.authorityId, wardId);
+  assert.equal(adminFilter.$and[0].$or.at(-1).$expr.$regexMatch.regex.source, '00000001$');
+  assert.deepEqual(users.mock.calls[2].arguments[0].$or[1], { phone: /#00000001/i });
+});
+
+test('location lookup distinguishes provider failures from an empty result', async (t) => {
+  const fetch = t.mock.method(globalThis, 'fetch', async () => ({ ok: false, status: 503 }));
+  const failed = makeRes();
+  await reportController.searchLocations({ query: { q: 'Palghar test lookup', lang: 'mr' } }, failed);
+  assert.equal(failed.statusCode, 503);
+  const url = new URL(fetch.mock.calls[0].arguments[0]);
+  assert.equal(url.searchParams.get('countrycodes'), 'in');
+  assert.equal(url.searchParams.get('accept-language'), 'mr');
+  assert.equal(url.searchParams.has('bounded'), false);
+
+  fetch.mock.mockImplementation(async () => ({ ok: true, json: async () => [] }));
+  const empty = makeRes();
+  await reportController.searchLocations({ query: { q: 'Palghar test lookup', lang: 'mr' } }, empty);
+  assert.equal(empty.statusCode, 200);
+  assert.deepEqual(empty.body.results, []);
 });
 
 test('seed.js aborts safely when NODE_ENV=production or confirmation flag is missing', () => {
@@ -78,6 +151,13 @@ test('seed.js aborts safely when NODE_ENV=production or confirmation flag is mis
   });
   assert.notEqual(prodAttempt.status, 0);
   assert.match(prodAttempt.stderr, /Refusing to run seed script/i);
+
+  const hostedAttempt = spawnSync(process.execPath, [seedPath, '--confirm'], {
+    env: { ...process.env, NODE_ENV: 'development', MONGO_URI: 'mongodb+srv://example.invalid/demo' },
+    encoding: 'utf8',
+  });
+  assert.notEqual(hostedAttempt.status, 0);
+  assert.match(hostedAttempt.stderr, /MONGO_URI must point to a local MongoDB server/i);
 });
 
 test('upload.validateImageBuffer verifies real image signatures and rejects spoofed buffers', () => {

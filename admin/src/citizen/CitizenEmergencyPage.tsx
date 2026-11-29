@@ -3,14 +3,14 @@ import { useLanguage } from '../context/LanguageContext';
 
 const stateDirectory = 'https://nashikrange.mahapolice.gov.in/facilities.php';
 const entries = [
-  { number: '112', name: 'Emergency response', scope: 'India · immediate danger', source: 'https://www.india.gov.in/directory/helpline' },
+  { number: '112', name: 'Emergency response', scope: 'India · immediate danger', source: 'https://www.mha.gov.in/emergency-response-support-system-erss' },
   { number: '100', name: 'Police', scope: 'Maharashtra', source: stateDirectory },
   { number: '108', name: 'Ambulance', scope: 'Maharashtra', source: stateDirectory },
-  { number: '101', name: 'Fire brigade', scope: 'Maharashtra', source: stateDirectory },
+  { number: '101', name: 'Fire brigade', scope: 'Maharashtra', source: 'https://depwd.maharashtra.gov.in/en/contact-us/' },
   { number: '1533', name: 'Municipal complaints', scope: 'Greater Bengaluru', source: 'https://site.bbmp.gov.in/contact.html' },
   { number: '1800-1030-222', name: 'Municipal complaints', scope: 'Pune', source: 'https://pune.gov.in/en/helpline/' },
   { number: '1091', name: 'Women’s helpline', scope: 'Maharashtra', source: stateDirectory },
-  { number: '1098', name: 'Child helpline', scope: 'India', source: stateDirectory },
+  { number: '1098', name: 'Child helpline', scope: 'India', source: 'https://www.wcd.gov.in/child/child-helpline' },
   { number: '1962', name: 'Mobile veterinary services', scope: 'Maharashtra · livestock', source: 'https://dahd.maharashtra.gov.in/en/scheme/chief-minister-animal-health-scheme/' },
   { number: '080-46110007', name: 'NIMHANS helpline', scope: 'Mental health advice and counselling', source: 'https://depwd.gov.in/en/others-helplines/' },
 ];

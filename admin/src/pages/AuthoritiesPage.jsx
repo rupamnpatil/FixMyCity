@@ -19,7 +19,6 @@ import {
   CheckCircle2,
   AlertTriangle,
   Compass,
-  Search,
   ShieldAlert,
 } from 'lucide-react';
 import 'leaflet/dist/leaflet.css';
@@ -29,6 +28,7 @@ import { useToast } from '../context/ToastContext';
 import SkeletonList from '../components/SkeletonList';
 import { CATEGORIES } from '../utils/civicConstants';
 import { demoMode } from '../services/config';
+import LocationSearch from '../components/LocationSearch';
 
 const DEPARTMENTS = ['Roads', 'Electrical', 'Sanitation', 'Water', 'General'];
 
@@ -98,8 +98,6 @@ export default function AuthoritiesPage() {
   const routeTestRequest = useRef(null);
 
   // Place search geocoder
-  const [placeQuery, setPlaceQuery] = useState('');
-  const [searchingPlace, setSearchingPlace] = useState(false);
   const [searchFly, setSearchFly] = useState(null);
 
   const fetchAuthorities = async () => {
@@ -218,27 +216,6 @@ export default function AuthoritiesPage() {
   };
   const handleLocateTest = (e) => { e.preventDefault(); void locate(testLat, testLng); };
   const locateResult = routeTest?.category === testCategory && routeTest.lat === testLat && routeTest.lng === testLng ? routeTest : null;
-
-  const handlePlaceSearch = async (e) => {
-    e.preventDefault();
-    if (!placeQuery.trim()) return;
-    setSearchingPlace(true);
-    try {
-      const res = await client.get('/reports/search/locations', {
-        params: { q: placeQuery.trim() },
-      });
-      const first = res.data?.results?.[0];
-      if (first) {
-        setSearchFly({ lat: first.lat, lng: first.lng, zoom: 13 });
-      } else {
-        showToast(`Place "${placeQuery}" not found.`, 'info');
-      }
-    } catch {
-      showToast('Location lookup unavailable right now.', 'error');
-    } finally {
-      setSearchingPlace(false);
-    }
-  };
 
   const focusPolygon = useMemo(() => {
     if (!selectedId) return null;
@@ -533,25 +510,11 @@ export default function AuthoritiesPage() {
             </form>
           </div>
 
-          <form onSubmit={handlePlaceSearch} className="flex items-center gap-1.5">
-            <div className="relative">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2" />
-              <input
-                type="text"
-                value={placeQuery}
-                onChange={(e) => setPlaceQuery(e.target.value)}
-                placeholder="Fly map to town/locality..."
-                className="bg-slate-50 border border-slate-200 rounded-lg pl-8 pr-2.5 py-1 text-xs w-44"
-              />
-            </div>
-            <button
-              type="submit"
-              disabled={searchingPlace}
-              className="bg-[#0B1F3A] text-white text-[11px] font-bold px-3 py-1 rounded-lg cursor-pointer disabled:opacity-50"
-            >
-              {searchingPlace ? '...' : 'Find Area'}
-            </button>
-          </form>
+          <div className="w-full max-w-sm">
+            <LocationSearch label="Search the ward map" onSelect={(result) => {
+              setSearchFly({ lat: result.lat, lng: result.lng, zoom: 14 });
+            }} />
+          </div>
         </div>
 
         {locateResult && (

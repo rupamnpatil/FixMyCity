@@ -317,14 +317,46 @@ exports.getNearbyReports = async (req, res) => {
   res.json({ success: true, count: sanitized.length, reports: sanitized });
 };
 
+async function addReportSearch(filter, value, staff = false) {
+  if (typeof value !== 'string') return;
+  const query = value.trim().slice(0, 100);
+  const ticketId = query.replace(/^#/, '');
+  if (/^[a-f\d]{24}$/i.test(ticketId)) {
+    filter._id = new mongoose.Types.ObjectId(ticketId);
+    return;
+  }
+  const words = [...new Set(query.toLowerCase().split(/[\s,]+/).filter(Boolean))].slice(0, 5);
+  if (!words.length) return;
+  filter.$and = await Promise.all(words.map(async (word) => {
+    const matcher = new RegExp(word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+    const [reporters, wards] = await Promise.all([
+      User.find(staff ? { $or: [{ name: matcher }, { phone: matcher }] } : { name: matcher }).distinct('_id'),
+      Authority.find({ name: matcher }).distinct('_id'),
+    ]);
+    const fields = [
+      { description: matcher }, { address: matcher }, { category: matcher },
+      { reporterId: { $in: reporters } }, { authorityId: { $in: wards } },
+    ];
+    if (/^#?[a-f\d]{4,23}$/i.test(word)) {
+      fields.push({ $expr: { $regexMatch: { input: { $toString: '$_id' }, regex: new RegExp(word.replace(/^#/, '') + '$', 'i') } } });
+    }
+    return { $or: fields };
+  }));
+}
+
 exports.getFeed = async (req, res) => {
-  const { category, sort = 'recent', limit = 60, page = 1 } = req.query;
+  const { category, status, q, sort = 'recent', limit = 60, page = 1 } = req.query;
   if (category && !VALID_CATEGORIES.includes(category)) {
     return res.status(400).json({ success: false, message: 'Invalid report category.' });
+  }
+  if (status && !VALID_STATUSES.includes(status)) {
+    return res.status(400).json({ success: false, message: 'Invalid report status.' });
   }
 
   const filter = {};
   if (category) filter.category = category;
+  if (status) filter.status = status;
+  await addReportSearch(filter, q);
 
   const limitNum = Math.min(Math.max(parseInt(limit, 10) || 60, 1), 150);
   const pageNum = Math.max(parseInt(page, 10) || 1, 1);
@@ -344,7 +376,7 @@ exports.getFeed = async (req, res) => {
           },
         },
       },
-      { $sort: { computedUpvotes: -1, createdAt: -1 } },
+      { $sort: { computedUpvotes: -1, createdAt: -1, _id: -1 } },
       { $skip: skipNum },
       { $limit: limitNum },
       { $project: { _id: 1 } },
@@ -364,7 +396,7 @@ exports.getFeed = async (req, res) => {
     docs = await Report.find(filter)
       .populate('reporterId', 'name badges points isEmailVerified isPhoneVerified')
       .populate('authorityId', 'name department')
-      .sort({ createdAt: -1 })
+      .sort({ createdAt: -1, _id: -1 })
       .skip(skipNum)
       .limit(limitNum);
   }
@@ -409,19 +441,7 @@ exports.getAllReports = async (req, res) => {
     }
     filter.authorityId = authorityId === 'unassigned' ? null : authorityId;
   }
-  const term = typeof q === 'string' ? q.trim().slice(0, 80) : '';
-  if (term) {
-    const matcher = new RegExp(term.replace(/[$.*+?^{}()|[\]\\]/g, '\\$&'), 'i');
-    const [reporters, wards] = await Promise.all([
-      User.find({ $or: [{ name: matcher }, { phone: matcher }] }).distinct('_id'),
-      Authority.find({ name: matcher }).distinct('_id'),
-    ]);
-    filter.$or = [
-      { description: matcher }, { address: matcher }, { category: matcher },
-      { reporterId: { $in: reporters } }, { authorityId: { $in: wards } },
-      { $expr: { $regexMatch: { input: { $toString: '$_id' }, regex: matcher } } },
-    ];
-  }
+  await addReportSearch(filter, q, true);
 
   const pageNum = Math.max(1, parseInt(page, 10) || 1);
   const limitNum = Math.min(1000, Math.max(1, parseInt(limit, 10) || 100));
@@ -479,9 +499,11 @@ exports.getReportAnalytics = async (req, res) => {
   const authFilter = userWardId ? { _id: userWardId } : {};
   const overdueCutoff = new Date(Date.now() - 72 * 60 * 60 * 1000);
   const isOpenReport = { $not: [{ $in: ['$status', ['resolved', 'rejected']] }] };
-  const sevenDaysAgo = new Date();
-  sevenDaysAgo.setHours(0, 0, 0, 0);
-  sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 6);
+  const now = new Date();
+  const indiaOffset = 5.5 * 60 * 60 * 1000;
+  const dayMs = 24 * 60 * 60 * 1000;
+  const todayInIndia = Math.floor((now.getTime() + indiaOffset) / dayMs) * dayMs - indiaOffset;
+  const sevenDaysAgo = new Date(todayInIndia - 6 * dayMs);
 
   const [aggResults, authorities] = await Promise.all([
     Report.aggregate([
@@ -530,13 +552,13 @@ exports.getReportAnalytics = async (req, res) => {
             { $match: { createdAt: { $gte: sevenDaysAgo } } },
             {
               $group: {
-                _id: { $dateToString: { format: '%Y-%m-%d', date: '$createdAt' } },
+                _id: { $dateToString: { format: '%Y-%m-%d', date: '$createdAt', timezone: 'Asia/Kolkata' } },
                 count: { $sum: 1 },
               },
             },
           ],
           resolutionTiming: [
-            { $match: { status: 'resolved', resolvedAt: { $ne: null } } },
+            { $match: { status: 'resolved', createdAt: { $type: 'date' }, resolvedAt: { $type: 'date' } } },
             {
               $project: {
                 durationMs: { $subtract: ['$resolvedAt', '$createdAt'] },
@@ -593,26 +615,24 @@ exports.getReportAnalytics = async (req, res) => {
   const dayCounts = toMapObj(facet.last7Days);
 
   const last7 = [];
-  for (let i = 6; i >= 0; i -= 1) {
-    const d = new Date();
-    d.setDate(d.getDate() - i);
-    const key = d.toISOString().split('T')[0];
+  for (let i = 0; i < 7; i += 1) {
+    const date = new Date(sevenDaysAgo.getTime() + i * dayMs);
+    const key = new Date(date.getTime() + indiaOffset).toISOString().slice(0, 10);
     last7.push({
-      day: d.toLocaleDateString('en-US', { weekday: 'short' }),
+      date: key,
+      day: date.toLocaleDateString('en-IN', { weekday: 'short', timeZone: 'Asia/Kolkata' }),
       count: dayCounts[key] || 0,
     });
   }
 
   const timing = facet.resolutionTiming?.[0];
-  const avgHours =
-    timing && timing.count > 0
-      ? (timing.totalMs / timing.count / (1000 * 60 * 60)).toFixed(1)
-      : '0.0';
+  const timedResolutionCount = timing?.count ?? 0;
+  const avgHours = timedResolutionCount ? timing.totalMs / timedResolutionCount / (60 * 60 * 1000) : null;
 
   const resolvedTotal = byStatus.resolved || 0;
   const resolutionRate = overview.totalReports
-    ? Math.round((resolvedTotal / overview.totalReports) * 100)
-    : 0;
+    ? (resolvedTotal / overview.totalReports) * 100
+    : null;
 
   const wardMap = new Map();
   authorities.forEach((a) => {
@@ -641,8 +661,8 @@ exports.getReportAnalytics = async (req, res) => {
     const key = w._id ? String(w._id) : 'unassigned';
     const existing = wardMap.get(key) || {
       id: key,
-      name: 'Other Zone',
-      department: 'General',
+      name: 'Ward record unavailable',
+      department: null,
       total: 0,
       resolved: 0,
       open: 0,
@@ -666,6 +686,7 @@ exports.getReportAnalytics = async (req, res) => {
       overdueCount: overview.overdueCount,
       resolutionRate,
       avgHours,
+      timedResolutionCount,
       byCategory,
       byStatus,
       byPriority,
@@ -1059,53 +1080,60 @@ exports.getReportById = async (req, res) => {
 const geocodeCache = new Map();
 const reverseGeocodeCache = new Map();
 const GEOCODER_BASE = process.env.GEOCODER_BASE_URL || 'https://nominatim.openstreetmap.org';
+const usesPublicGeocoder = new URL(GEOCODER_BASE).hostname === 'nominatim.openstreetmap.org';
+let nextGeocodeSlot = 0;
+
+async function fetchGeocoder(url) {
+  if (usesPublicGeocoder) {
+    const now = Date.now();
+    const slot = Math.max(now, nextGeocodeSlot);
+    if (slot - now > 3000) throw new Error('Geocoder is busy');
+    nextGeocodeSlot = slot + 1100;
+    if (slot > now) await new Promise((resolve) => setTimeout(resolve, slot - now));
+  }
+  const response = await fetch(url, {
+    headers: {
+      'User-Agent': process.env.GEOCODER_USER_AGENT || 'FixMyCity-CivicPlatform/1.0',
+      Accept: 'application/json',
+    },
+    signal: AbortSignal.timeout(6500),
+  });
+  if (!response.ok) throw new Error(`Geocoder returned ${response.status}`);
+  return response.json();
+}
 
 exports.searchLocations = async (req, res) => {
   if (req.query.autocomplete === 'true') {
-    const host = new URL(GEOCODER_BASE).hostname;
-    if (process.env.GEOCODER_ALLOW_AUTOCOMPLETE !== 'true' || host === 'nominatim.openstreetmap.org') {
+    if (process.env.GEOCODER_ALLOW_AUTOCOMPLETE !== 'true' || usesPublicGeocoder) {
       return res.status(400).json({ success: false, message: 'Use Find to search for an address.' });
     }
   }
-  const query = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 150) : '';
+  const query = typeof req.query.q === 'string' ? req.query.q.trim().replace(/\s+/g, ' ').slice(0, 150) : '';
   if (!query || query.length < 2) {
     return res.json({ success: true, results: [] });
   }
 
-  const cacheKey = query.toLowerCase();
+  const language = ['en', 'hi', 'mr'].includes(req.query.lang) ? req.query.lang : 'en';
+  const cacheKey = `${language}:${query.toLowerCase()}`;
   if (geocodeCache.has(cacheKey)) {
     return res.json({ success: true, results: geocodeCache.get(cacheKey) });
   }
 
   try {
-    const url = `${GEOCODER_BASE}/search?format=json&q=${encodeURIComponent(
-      query
-    )}&limit=10&countrycodes=in`;
-
-    const response = await fetch(url, {
-      headers: {
-        'User-Agent': process.env.GEOCODER_USER_AGENT || 'FixMyCity-CivicPlatform/1.0',
-        Accept: 'application/json',
-      },
+    const params = new URLSearchParams({
+      format: 'jsonv2', q: query, limit: '8', countrycodes: 'in',
+      viewbox: '72,22.2,81,15.5', 'accept-language': language,
     });
-
-    const data = await response.json();
-    if (!Array.isArray(data)) {
-      return res.json({ success: true, results: [] });
-    }
-
-    const sorted = data.sort((a, b) => {
-      const aInMh = (a.display_name || '').includes('Maharashtra') ? 1 : 0;
-      const bInMh = (b.display_name || '').includes('Maharashtra') ? 1 : 0;
-      return bInMh - aInMh;
-    });
-
-    const results = sorted.map((d) => ({
-      id: `${d.osm_type || 'osm'}-${d.osm_id || Math.random()}`,
+    const data = await fetchGeocoder(`${GEOCODER_BASE}/search?${params}`);
+    if (!Array.isArray(data)) throw new Error('Invalid geocoder response');
+    const results = data.map((d) => ({
+      id: d.osm_type && d.osm_id ? `${d.osm_type}-${d.osm_id}` : d.place_id,
       label: d.display_name,
       lat: parseFloat(d.lat),
       lng: parseFloat(d.lon),
-    }));
+    })).filter(({ id, label, lat, lng }) =>
+      id && typeof label === 'string' && label.trim() && Number.isFinite(lat) && Number.isFinite(lng)
+      && Math.abs(lat) <= 90 && Math.abs(lng) <= 180);
 
     if (geocodeCache.size > 100) {
       const firstKey = geocodeCache.keys().next().value;
@@ -1116,7 +1144,7 @@ exports.searchLocations = async (req, res) => {
     res.json({ success: true, results });
   } catch (err) {
     console.error('Geocode search error:', err.message);
-    res.json({ success: true, results: [] });
+    res.status(503).json({ success: false, message: 'Location search is temporarily unavailable. Try again shortly.' });
   }
 };
 
@@ -1134,13 +1162,7 @@ exports.reverseGeocode = async (req, res) => {
 
   try {
     const url = `${GEOCODER_BASE}/reverse?format=json&lat=${lat}&lon=${lng}&zoom=17`;
-    const response = await fetch(url, {
-      headers: {
-        'User-Agent': process.env.GEOCODER_USER_AGENT || 'FixMyCity-CivicPlatform/1.0',
-        Accept: 'application/json',
-      },
-    });
-    const data = await response.json();
+    const data = await fetchGeocoder(url);
     const parts = [
       data?.address?.road,
       data?.address?.neighbourhood || data?.address?.suburb,
