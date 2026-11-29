@@ -4,6 +4,7 @@ import {
   Camera,
   CircleCheck,
   Crosshair,
+  ImagePlus,
   MapPin,
   Search,
   AlertTriangle,
@@ -19,49 +20,37 @@ import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { useToast } from '../context/ToastContext';
 import { CATEGORIES, isReportCategory, readReportPosition } from '../utils/civicConstants';
+import { issueLocationIcon } from '../utils/issueLocationIcon';
 
 const defaultMapCenter = demoMode ? [18.5099, 73.8081] : [19.6967, 72.765];
+const MAX_PHOTO_BYTES = 5 * 1024 * 1024;
 
 /**
  * Compress phone camera images client-side via <canvas> (max 1600px) so 5-10 MB
  * uploads shrink under ~400 KB and respect backend 5 MB limits reliably.
  */
-const compressImageFile = (file, maxDimension = 1600, quality = 0.82) =>
-  new Promise((resolve) => {
+const compressImageFile = async (file) => {
+  const url = URL.createObjectURL(file);
+  try {
     const img = new Image();
-    const url = URL.createObjectURL(file);
-    img.onload = () => {
-      URL.revokeObjectURL(url);
-      let { width, height } = img;
-      if (width > maxDimension || height > maxDimension) {
-        if (width >= height) {
-          height = Math.round((height * maxDimension) / width);
-          width = maxDimension;
-        } else {
-          width = Math.round((width * maxDimension) / height);
-          height = maxDimension;
-        }
-      }
-      const canvas = document.createElement('canvas');
-      canvas.width = width;
-      canvas.height = height;
-      const ctx = canvas.getContext('2d');
-      ctx.drawImage(img, 0, 0, width, height);
-      canvas.toBlob(
-        (blob) => {
-          if (!blob) return resolve(file);
-          resolve(new File([blob], file.name.replace(/\.\w+$/, '.jpg'), { type: 'image/jpeg' }));
-        },
-        'image/jpeg',
-        quality
-      );
-    };
-    img.onerror = () => {
-      URL.revokeObjectURL(url);
-      resolve(file);
-    };
     img.src = url;
-  });
+    await img.decode();
+    const scale = Math.min(1, 1600 / Math.max(img.naturalWidth, img.naturalHeight));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+    canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+    const context = canvas.getContext('2d');
+    if (!context) return file;
+    context.drawImage(img, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.82));
+    if (!blob) return file;
+    return new File([blob], `${file.name.replace(/\.\w+$/, '')}.jpg`, { type: 'image/jpeg' });
+  } catch {
+    return file;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+};
 
 function PinPicker({ position, onChange }) {
   useMapEvents({
@@ -72,6 +61,7 @@ function PinPicker({ position, onChange }) {
   return position ? (
     <Marker
       position={position}
+      icon={issueLocationIcon}
       draggable
       eventHandlers={{
         dragend(e) {
@@ -111,6 +101,8 @@ export default function CitizenReportPage() {
   const [photoFile, setPhotoFile] = useState(null);
   const [originalSize, setOriginalSize] = useState(0);
   const [previewUrl, setPreviewUrl] = useState('');
+  const [preparingPhoto, setPreparingPhoto] = useState(false);
+  const [photoError, setPhotoError] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState([]);
   const [locationSearchFeedback, setLocationSearchFeedback] = useState('');
@@ -120,7 +112,12 @@ export default function CitizenReportPage() {
   const addressLookup = useRef(null);
   const addressEdited = useRef(false);
   const pinRevision = useRef(0);
-  useEffect(() => () => { if (previewUrl) URL.revokeObjectURL(previewUrl); }, [previewUrl]);
+  useEffect(() => {
+    if (!photoFile) return;
+    const url = URL.createObjectURL(photoFile);
+    setPreviewUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [photoFile]);
   useEffect(() => () => { pinRevision.current += 1; }, []);
   useEffect(() => {
     if (!demoMode && import.meta.env.VITE_ADDRESS_AUTOCOMPLETE !== 'true') return;
@@ -227,16 +224,23 @@ export default function CitizenReportPage() {
   };
 
   const handlePhotoSelect = async (e) => {
-    const file = e.target.files?.[0];
+    const file = e.currentTarget.files?.[0];
     if (!file) return;
+    e.currentTarget.value = '';
+    setPhotoError('');
+    setPreparingPhoto(true);
     try {
       const compressed = await compressImageFile(file);
-      if (compressed.size > 5 * 1024 * 1024) throw new Error('Choose a smaller image.');
+      if (compressed.size > MAX_PHOTO_BYTES) {
+        setPhotoError('reportForm.photoTooLarge');
+        return;
+      }
       setPhotoFile(compressed);
       setOriginalSize(file.size);
-      setPreviewUrl(URL.createObjectURL(compressed));
     } catch {
-      showToast('This image could not be prepared. Try a different image under 5 MB.', 'error');
+      setPhotoError('reportForm.photoError');
+    } finally {
+      setPreparingPhoto(false);
     }
   };
 
@@ -260,6 +264,7 @@ export default function CitizenReportPage() {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (preparingPhoto || submitting) return;
     if (!position) {
       locationSearchInput.current?.focus();
       return showToast(t('reportForm.pinRequired'), 'error');
@@ -352,31 +357,42 @@ export default function CitizenReportPage() {
       </div>
 
       {/* Photo Upload */}
-      <div className="civic-report-photo civic-panel space-y-3 p-4 sm:p-5">
-        <label className="block text-sm font-bold text-slate-700">
+      <div className="civic-report-photo civic-panel space-y-3 p-4 sm:p-5" role="group" aria-labelledby="report-evidence-label">
+        <p id="report-evidence-label" className="text-sm font-bold text-slate-700">
           {t('reportForm.photoLabel')}
-        </label>
-        <label className="flex min-h-36 flex-col items-center justify-center rounded-2xl border-2 border-dashed border-indigo-200 bg-indigo-50/50 p-5 text-center transition-colors hover:border-indigo-500 hover:bg-indigo-50 focus-within:border-indigo-600">
-          {previewUrl ? (
-            <img src={previewUrl} alt="Preview" className="max-h-60 rounded-xl object-cover" />
-          ) : (
-            <>
-              <Camera className="w-8 h-8 text-[#0F766E] mb-2" />
-              <span className="text-xs font-bold text-slate-600">{t('reportForm.photoHint')}</span>
-            </>
-          )}
+        </p>
+        <label className="relative flex min-h-36 cursor-pointer flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-emerald-200 bg-emerald-50/65 p-4 text-center transition-colors hover:border-emerald-500 hover:bg-emerald-50 focus-within:ring-2 focus-within:ring-emerald-700">
+          {previewUrl ? <img src={previewUrl} alt={t('reportForm.photoPreview')} onError={() => setPreviewUrl('')} className="max-h-60 max-w-full rounded-xl object-contain" />
+            : <ImagePlus size={26} className="text-emerald-800" aria-hidden="true" />}
+          <span className="text-sm font-bold text-emerald-900">{t(photoFile ? 'reportForm.replacePhoto' : 'reportForm.choosePhoto')}</span>
+          {!photoFile && <span className="text-xs text-slate-600">{t('reportForm.photoHint')}</span>}
           <input
             type="file"
-            aria-label={t('reportForm.photoLabel')}
+            aria-label={t('reportForm.choosePhoto')}
+            accept="image/*"
+            onChange={handlePhotoSelect}
+            disabled={preparingPhoto || submitting}
+            className="absolute inset-0 z-10 size-full cursor-pointer opacity-0 disabled:cursor-wait"
+          />
+        </label>
+        <label className="relative inline-flex min-h-11 cursor-pointer items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 text-sm font-semibold text-slate-700 hover:bg-slate-50 focus-within:ring-2 focus-within:ring-emerald-700">
+          <Camera size={17} aria-hidden="true" /> {t('reportForm.takePhoto')}
+          <input
+            type="file"
+            aria-label={t('reportForm.takePhoto')}
             accept="image/*"
             capture="environment"
             onChange={handlePhotoSelect}
-            className="sr-only"
+            disabled={preparingPhoto || submitting}
+            className="absolute inset-0 z-10 size-full cursor-pointer opacity-0 disabled:cursor-wait"
           />
         </label>
-        {photoFile && <p className="text-sm text-slate-600" role="status">
-          Image ready · {Math.ceil(originalSize / 1024)} KB original, {Math.ceil(photoFile.size / 1024)} KB for upload
+        {preparingPhoto && <p role="status" className="text-sm text-slate-600">{t('reportForm.preparingPhoto')}</p>}
+        {!preparingPhoto && photoFile && <p role="status" className="break-words text-sm text-slate-600">
+          {t('reportForm.photoReady')}{!previewUrl && ` · ${photoFile.name}`} · {t('reportForm.photoSize')
+            .replace('{original}', Math.ceil(originalSize / 1024)).replace('{upload}', Math.ceil(photoFile.size / 1024))}
         </p>}
+        {photoError && <p role="alert" className="text-sm font-semibold text-red-700">{t(photoError)}</p>}
       </div>
 
       {/* Location + Interactive Pin */}
@@ -388,9 +404,9 @@ export default function CitizenReportPage() {
           <button
             type="button"
             onClick={handleUseGps}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-teal-50 text-[#0F766E] border border-teal-200 text-xs font-extrabold cursor-pointer hover:bg-teal-100"
+            className="inline-flex min-h-11 items-center gap-1.5 px-3 py-1.5 rounded-xl bg-teal-50 text-[#0F766E] border border-teal-200 text-xs font-extrabold cursor-pointer hover:bg-teal-100"
           >
-            <Crosshair className="w-3.5 h-3.5" />
+            <Crosshair className="w-3.5 h-3.5" aria-hidden="true" />
             <span>{t('reportForm.gpsBtn')}</span>
           </button>
         </div>
@@ -540,7 +556,7 @@ export default function CitizenReportPage() {
 
       <button
         type="submit"
-        disabled={submitting}
+        disabled={submitting || preparingPhoto}
         className="civic-report-submit civic-button civic-button--primary w-full disabled:opacity-50"
       >
         <Send className="w-4 h-4" />

@@ -16,6 +16,7 @@ import 'leaflet/dist/leaflet.css';
 import client from '../api/client';
 import useSocket from '../hooks/useSocket';
 import RepairComparison from '../components/RepairComparison';
+import { issueLocationIcon } from '../utils/issueLocationIcon';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { useToast } from '../context/ToastContext';
@@ -366,7 +367,7 @@ export default function CitizenTicketPage() {
                     import.meta.env.VITE_MAP_ATTRIBUTION || '&copy; OpenStreetMap contributors'
                   }
                 />
-                <Marker position={[coords[1], coords[0]]} />
+                <Marker position={[coords[1], coords[0]]} icon={issueLocationIcon} />
               </MapContainer>
             </div>
           )}
