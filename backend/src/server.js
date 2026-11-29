@@ -2,6 +2,11 @@ const path = require('path');
 require('dotenv').config({ path: path.resolve(__dirname, '../.env') });
 require('dotenv').config(); // fallback
 
+if (process.env.NODE_ENV === 'production' && Buffer.byteLength(process.env.JWT_SECRET?.trim() || '', 'utf8') < 32) {
+  console.error('JWT_SECRET must contain at least 32 bytes in production. Generate a new random secret before starting the API.');
+  process.exit(1);
+}
+
 const dns = require('dns');
 // Set public DNS to resolve Atlas SRV records reliably
 if (dns.setDefaultResultOrder) dns.setDefaultResultOrder('ipv4first');
@@ -13,7 +18,7 @@ const mongoose = require('mongoose');
 const app = require('./app');
 const connectDB = require('./config/db');
 const initSocket = require('./sockets/socketHandler');
-const { corsOriginCallback } = require('./utils/corsConfig');
+const { corsOriginCallback, isOriginAllowed } = require('./utils/corsConfig');
 
 const PORT = process.env.PORT || 5000;
 const REQUEST_TIMEOUT_MS = parseInt(process.env.REQUEST_TIMEOUT_MS, 10) || 30000;
@@ -45,6 +50,7 @@ const REQUEST_TIMEOUT_MS = parseInt(process.env.REQUEST_TIMEOUT_MS, 10) || 30000
   server.headersTimeout = 66000;
 
   const io = new Server(server, {
+    allowRequest: (req, callback) => callback(null, isOriginAllowed(req.headers.origin)),
     cors: {
       origin: corsOriginCallback,
       methods: ['GET', 'POST'],

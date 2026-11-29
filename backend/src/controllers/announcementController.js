@@ -1,4 +1,5 @@
 const Announcement = require('../models/Announcement');
+const { isObjectIdOrHexString } = require('mongoose');
 
 function emitAdvisory(req, wardId, event, payload) {
   const io = req.app.get('io');
@@ -46,6 +47,7 @@ exports.getAnnouncements = async (req, res) => {
   if (ward) {
     filter.authorityId = { $in: [ward, null] };
   } else if (authorityId) {
+    if (!isObjectIdOrHexString(authorityId)) return res.status(400).json({ success: false, message: 'Invalid authority ID.' });
     filter.authorityId = authorityId;
   }
 

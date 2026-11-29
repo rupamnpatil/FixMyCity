@@ -1,8 +1,4 @@
 const errorHandler = (err, req, res, next) => {
-  if (process.env.NODE_ENV !== 'test') {
-    console.error('❌ Error:', err.message);
-  }
-
   let statusCode = err.statusCode || (res.statusCode && res.statusCode !== 200 ? res.statusCode : 500);
   let message = err.message || 'Server Error';
 
@@ -30,14 +26,18 @@ const errorHandler = (err, req, res, next) => {
     message = 'Invalid or expired authentication token.';
   }
 
-  if (statusCode >= 500 && process.env.NODE_ENV === 'production') {
+  if (statusCode >= 500) {
+    if (process.env.NODE_ENV === 'production') {
+      console.error('API request failed.', { statusCode, type: err.name, code: err.code });
+    } else if (process.env.NODE_ENV !== 'test') {
+      console.error('API request failed:', err.message);
+    }
     message = 'Internal server error.';
   }
 
   res.status(statusCode).json({
     success: false,
     message,
-    ...(process.env.NODE_ENV === 'development' && { stack: err.stack }),
   });
 };
 

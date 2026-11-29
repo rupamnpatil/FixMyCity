@@ -13,7 +13,10 @@ exports.protect = async (req, res, next) => {
     if (!token) {
       return res.status(401).json({ success: false, message: 'Not authorized' });
     }
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
+    const decoded = jwt.verify(token, process.env.JWT_SECRET, { algorithms: ['HS256'] });
+    if (typeof decoded.exp !== 'number') {
+      return res.status(401).json({ success: false, message: 'Invalid token' });
+    }
     const user = await User.findById(decoded.id)
       .select('-password -phoneOtp -emailOtp -resetPasswordOtp')
       .populate('authorityId', 'name department');

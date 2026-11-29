@@ -8,7 +8,7 @@ const {
   deleteFromCloudinaryByUrl,
 } = require('../config/cloudinary');
 const {
-  findAuthorityForLocation,
+  resolveAuthorityForLocation,
   findDuplicateReport,
 } = require('../services/routingService');
 const { awardPoints, refreshUserBadges } = require('../services/gamificationService');
@@ -88,9 +88,16 @@ const sanitizeReportForPublic = (reportDoc, viewerId = null) => {
 
   if (obj.isReporterDeleted || !obj.reporterId) {
     obj.reporterId = { _id: null, name: 'Deleted Citizen' };
-  } else if (typeof obj.reporterId === 'object') {
-    const { email, phone, ...safeReporter } = obj.reporterId;
-    obj.reporterId = safeReporter;
+  } else {
+    const reporter = obj.reporterId;
+    obj.reporterId = {
+      _id: String(reporter._id || reporter),
+      name: reporter.name || 'Citizen',
+      isEmailVerified: Boolean(reporter.isEmailVerified),
+      isPhoneVerified: Boolean(reporter.isPhoneVerified),
+      badges: reporter.badges,
+      points: reporter.points,
+    };
   }
 
   return obj;
@@ -136,6 +143,7 @@ const CATEGORY_PRIORITY = {
 };
 
 const VALID_CATEGORIES = Object.keys(CATEGORY_PRIORITY);
+const VALID_STATUSES = ['submitted', 'assigned', 'in_progress', 'resolved', 'rejected'];
 
 exports.sanitizeReportForPublic = sanitizeReportForPublic;
 
@@ -175,9 +183,10 @@ exports.createReport = async (req, res) => {
     return res.status(400).json({ success: false, message: 'Description cannot be empty.' });
   }
 
-  // Validate and upload photo upfront so duplicate corroborations retain citizen evidence too
+  const { authority, department, reason } = await resolveAuthorityForLocation(lngNum, latNum, category);
+  // Retain evidence on both new tickets and reports merged within the same queue.
   const photoUrl = await uploadPhotoBuffer(req.file);
-  const duplicate = await findDuplicateReport(Report, lngNum, latNum, category, 50);
+  const duplicate = await findDuplicateReport(Report, lngNum, latNum, category, 50, authority?._id || null);
 
   if (duplicate) {
     const isSelfReport =
@@ -231,7 +240,11 @@ exports.createReport = async (req, res) => {
     });
   }
 
-  const authority = await findAuthorityForLocation(lngNum, latNum, category);
+  const routingNote = authority
+    ? `Auto-routed to ${authority.name} (${authority.department})${reason === 'general_fallback' ? ` for ${department} intake` : ''}`
+    : reason === 'no_department'
+      ? `Awaiting manual routing. No ${department} or General coverage at this location.`
+      : 'Awaiting manual routing. The location is outside configured service boundaries.';
 
   const report = await Report.create({
     reporterId: req.user._id,
@@ -249,9 +262,7 @@ exports.createReport = async (req, res) => {
         status: authority ? 'assigned' : 'submitted',
         changedBy: req.user._id,
         actor: req.user._id,
-        note: authority
-          ? `Auto-routed to ${authority.name} (${authority.department})`
-          : 'Awaiting manual routing',
+        note: routingNote,
       },
     ],
   });
@@ -271,12 +282,17 @@ exports.createReport = async (req, res) => {
 
 exports.getNearbyReports = async (req, res) => {
   const { lat, lng, radius = 5000, category, activeOnly } = req.query;
-  if (!lat || !lng) return res.status(400).json({ success: false, message: 'lat/lng required' });
+  const latNum = Number(lat);
+  const lngNum = Number(lng);
+  if (typeof lat !== 'string' || typeof lng !== 'string' || !lat.trim() || !lng.trim() ||
+      !Number.isFinite(latNum) || !Number.isFinite(lngNum) || Math.abs(latNum) > 90 || Math.abs(lngNum) > 180) {
+    return res.status(400).json({ success: false, message: 'Valid latitude and longitude are required.' });
+  }
 
   const query = {
     location: {
       $near: {
-        $geometry: { type: 'Point', coordinates: [parseFloat(lng), parseFloat(lat)] },
+        $geometry: { type: 'Point', coordinates: [lngNum, latNum] },
         $maxDistance: Math.min(parseInt(radius, 10) || 5000, 50000),
       },
     },
@@ -286,6 +302,10 @@ exports.getNearbyReports = async (req, res) => {
   }
   if (activeOnly === 'true') {
     query.status = { $in: ['submitted', 'assigned', 'in_progress'] };
+    if (query.category) {
+      const { authority } = await resolveAuthorityForLocation(lngNum, latNum, query.category);
+      query.authorityId = authority?._id || null;
+    }
   }
 
   const reports = await Report.find(query)
@@ -299,6 +319,9 @@ exports.getNearbyReports = async (req, res) => {
 
 exports.getFeed = async (req, res) => {
   const { category, sort = 'recent', limit = 60, page = 1 } = req.query;
+  if (category && !VALID_CATEGORIES.includes(category)) {
+    return res.status(400).json({ success: false, message: 'Invalid report category.' });
+  }
 
   const filter = {};
   if (category) filter.category = category;
@@ -360,6 +383,12 @@ exports.getMyReports = async (req, res) => {
 
 exports.getAllReports = async (req, res) => {
   const { status, category, authorityId, flagged, overdue, q, sort, page = 1, limit = 100 } = req.query;
+  if (status && !VALID_STATUSES.includes(status)) {
+    return res.status(400).json({ success: false, message: 'Invalid report status.' });
+  }
+  if (category && !VALID_CATEGORIES.includes(category)) {
+    return res.status(400).json({ success: false, message: 'Invalid report category.' });
+  }
   const filter = {};
   if (status) filter.status = status;
   if (category) filter.category = category;
@@ -831,6 +860,8 @@ exports.manageReport = async (req, res) => {
   }
 
   const changes = [];
+  const previousAuthorityId = String(report.authorityId || '');
+  let nextAuthority = null;
 
   if (authorityId !== undefined) {
     if (getUserWardId(req.user)) {
@@ -847,6 +878,7 @@ exports.manageReport = async (req, res) => {
       if (!zone) {
         return res.status(404).json({ success: false, message: 'Municipal zone not found' });
       }
+      nextAuthority = zone;
       report.authorityId = zone._id;
       if (report.status === 'submitted') {
         report.status = 'assigned';
@@ -875,6 +907,11 @@ exports.manageReport = async (req, res) => {
 
   const updatedReport = await fetchAdminPopulatedReport(report._id);
   emitReportEvent(req, 'report:updated', updatedReport || report);
+  if (previousAuthorityId !== String(report.authorityId || '')) {
+    const io = req.app.get('io');
+    if (previousAuthorityId) io?.to(`admins:ward:${previousAuthorityId}`).emit('report:deleted', { id: String(report._id) });
+    notifyOfficersNewReport({ io, report, authority: nextAuthority });
+  }
 
   res.json({ success: true, report: updatedReport || report });
 };
@@ -1030,7 +1067,7 @@ exports.searchLocations = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Use Find to search for an address.' });
     }
   }
-  const query = (req.query.q || '').trim();
+  const query = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 150) : '';
   if (!query || query.length < 2) {
     return res.json({ success: true, results: [] });
   }

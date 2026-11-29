@@ -1,4 +1,5 @@
 const crypto = require('crypto');
+const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const User = require('../models/User');
 const { isSmsGatewayConfigured, normalizeIndianMobile, sendSmsOtp } = require('../services/smsService');
@@ -8,6 +9,15 @@ const disconnectUser = require('../sockets/disconnectUser');
 const MAX_OTP_ATTEMPTS = 5;
 const OTP_LOCK_MS = 15 * 60 * 1000;
 const OTP_RESEND_COOLDOWN_MS = 45 * 1000;
+const RESET_SENT_MESSAGE = 'If an account exists for this email, a reset code has been sent.';
+const resetCodeFields = {
+  resetPasswordOtp: null,
+  resetPasswordExpires: null,
+  resetOtpAttempts: 0,
+  resetOtpLockedUntil: null,
+};
+const isValidNewPassword = (password) => typeof password === 'string' && password.length >= 8 && Buffer.byteLength(password, 'utf8') <= 72;
+const PASSWORD_LENGTH_MESSAGE = 'Password must be at least 8 characters and at most 72 UTF-8 bytes.';
 const smsVerificationAvailable = () => process.env.ENABLE_SMS_OTP === 'true' && isSmsGatewayConfigured();
 
 const verifyTurnstileToken = async (token, remoteIp) => {
@@ -32,7 +42,7 @@ const signToken = (user) =>
   jwt.sign(
     { id: user._id, tv: typeof user.tokenVersion === 'number' ? user.tokenVersion : 0 },
     process.env.JWT_SECRET,
-    { expiresIn: process.env.JWT_EXPIRES_IN || '24h' }
+    { algorithm: 'HS256', expiresIn: user.role === 'admin' ? '8h' : process.env.JWT_EXPIRES_IN || '24h' }
   );
 
 const hashOtp = (otp) =>
@@ -71,6 +81,9 @@ exports.signToken = signToken;
 exports.hashOtp = hashOtp;
 exports.verifyHashedOtp = verifyHashedOtp;
 exports.serializeUser = serializeUser;
+exports.resetCodeFields = resetCodeFields;
+exports.isValidNewPassword = isValidNewPassword;
+exports.PASSWORD_LENGTH_MESSAGE = PASSWORD_LENGTH_MESSAGE;
 
 exports.register = async (req, res) => {
   const { name, email, password, phone, cfTurnstileToken } = req.body;
@@ -90,10 +103,10 @@ exports.register = async (req, res) => {
 
   const normalizedEmail = String(email).trim().toLowerCase();
 
-  if (String(password).length < 8) {
+  if (!isValidNewPassword(password)) {
     return res.status(400).json({
       success: false,
-      message: 'Password must be at least 8 characters long',
+      message: PASSWORD_LENGTH_MESSAGE,
     });
   }
 
@@ -122,7 +135,7 @@ exports.register = async (req, res) => {
 
 exports.login = async (req, res) => {
   const { email, password } = req.body;
-  if (!email || !password) {
+  if (typeof email !== 'string' || !email.trim() || typeof password !== 'string' || !password) {
     return res.status(400).json({ success: false, message: 'Missing credentials' });
   }
 
@@ -274,7 +287,7 @@ exports.verifyEmailOtp = async (req, res) => {
 
 exports.forgotPassword = async (req, res) => {
   const { email, cfTurnstileToken } = req.body;
-  if (!email) {
+  if (typeof email !== 'string' || !email.trim()) {
     return res.status(400).json({ success: false, message: 'Email address is required.' });
   }
 
@@ -286,122 +299,94 @@ exports.forgotPassword = async (req, res) => {
     });
   }
 
-  const normalizedEmail = String(email).trim().toLowerCase();
+  const normalizedEmail = email.trim().toLowerCase();
   if (!isEmailGatewayConfigured()) {
     return res.status(503).json({ success: false, message: 'Password reset email is unavailable. Please contact support.' });
   }
-  const user = await User.findOne({ email: normalizedEmail }).select(
-    '+resetOtpLockedUntil +resetOtpLastSentAt'
-  );
-
-  // Generic success response prevents account enumeration
-  if (!user) {
-    return res.json({
-      success: true,
-      message: 'If an account exists for this email, a reset code has been sent.',
-    });
-  }
-
-  if (user.isSuspended) {
-    return res.status(403).json({
-      success: false,
-      message: 'Your account has been suspended. Please contact support.',
-    });
-  }
-
-  if (user.resetOtpLockedUntil && user.resetOtpLockedUntil > new Date()) {
-    return res.status(429).json({
-      success: false,
-      message: 'Too many reset attempts. Please wait 15 minutes and try again.',
-    });
-  }
-
-  if (
-    user.resetOtpLastSentAt &&
-    Date.now() - new Date(user.resetOtpLastSentAt).getTime() < OTP_RESEND_COOLDOWN_MS
-  ) {
-    return res.status(429).json({
-      success: false,
-      message: 'Please wait 45 seconds before requesting another reset code.',
-    });
-  }
-
+  const now = new Date();
   const otp = generateSixDigitOtp();
-  user.resetPasswordOtp = hashOtp(otp);
-  user.resetPasswordExpires = new Date(Date.now() + 10 * 60 * 1000);
-  user.resetOtpAttempts = 0;
-  user.resetOtpLockedUntil = null;
-  user.resetOtpLastSentAt = new Date();
-  await user.save();
+  const resetPasswordOtp = hashOtp(otp);
+  const user = await User.findOneAndUpdate({
+    email: normalizedEmail,
+    isSuspended: { $ne: true },
+    $and: [
+      { $or: [{ resetOtpLockedUntil: null }, { resetOtpLockedUntil: { $lte: now } }] },
+      { $or: [{ resetOtpLastSentAt: null }, { resetOtpLastSentAt: { $lte: new Date(now.getTime() - OTP_RESEND_COOLDOWN_MS) } }] },
+    ],
+  }, {
+    $set: { ...resetCodeFields, resetPasswordOtp, resetPasswordExpires: new Date(now.getTime() + 10 * 60 * 1000), resetOtpLastSentAt: now },
+  }, { projection: { email: 1, name: 1 } });
 
-  const emailResult = await sendEmailOtp(user.email, otp, user.name, 'password_reset');
-  if (!emailResult.success) {
-    return res.status(503).json({
-      success: false,
-      message: emailResult.message || 'Unable to send reset email right now.',
-    });
+  if (user) {
+    const emailResult = await sendEmailOtp(user.email, otp, user.name, 'password_reset');
+    if (!emailResult.success) {
+      await User.updateOne({ _id: user._id, resetPasswordOtp, resetOtpLastSentAt: now }, { $set: resetCodeFields });
+    }
   }
 
-  res.json({
-    success: true,
-    message: 'If an account exists for this email, a reset code has been sent.',
-  });
+  res.json({ success: true, message: RESET_SENT_MESSAGE });
 };
 
 exports.resetPassword = async (req, res) => {
   const { email, otp, newPassword } = req.body;
-  if (!email || !otp || !newPassword) {
+  if (typeof email !== 'string' || !email.trim() || typeof otp !== 'string' || !/^\d{6}$/.test(otp.trim()) || typeof newPassword !== 'string') {
     return res.status(400).json({
       success: false,
       message: 'Email, reset code, and new password are required.',
     });
   }
-  if (String(newPassword).length < 8) {
+  if (!isValidNewPassword(newPassword)) {
     return res.status(400).json({
       success: false,
-      message: 'New password must be at least 8 characters long.',
+      message: PASSWORD_LENGTH_MESSAGE,
     });
   }
 
-  const normalizedEmail = String(email).trim().toLowerCase();
+  const normalizedEmail = email.trim().toLowerCase();
   const user = await User.findOne({ email: normalizedEmail }).select(
     '+resetPasswordOtp +resetOtpAttempts +resetOtpLockedUntil'
   );
 
-  if (user?.resetOtpLockedUntil && user.resetOtpLockedUntil > new Date()) {
+  const now = new Date();
+  if (user?.resetOtpLockedUntil > now) {
     return res.status(429).json({
       success: false,
       message: 'Too many failed reset attempts. Please wait 15 minutes and request a new code.',
     });
   }
 
-  const isExpired = !user?.resetPasswordExpires || user.resetPasswordExpires <= new Date();
-  const isMatch = Boolean(user && !isExpired && verifyHashedOtp(user.resetPasswordOtp, otp));
-
-  if (!isMatch) {
-    if (user) {
-      user.resetOtpAttempts = (user.resetOtpAttempts || 0) + 1;
-      if (user.resetOtpAttempts >= MAX_OTP_ATTEMPTS) {
-        user.resetPasswordOtp = null;
-        user.resetPasswordExpires = null;
-        user.resetOtpLockedUntil = new Date(Date.now() + OTP_LOCK_MS);
-      }
-      await user.save();
-    }
-    const locked = user && user.resetOtpAttempts >= MAX_OTP_ATTEMPTS;
-    return res.status(locked ? 429 : 400).json({
-      success: false,
-      message: locked ? 'Too many invalid codes. Reset locked for 15 minutes.' : 'Invalid or expired reset code.',
-    });
+  const invalidCode = { success: false, message: 'Invalid or expired reset code.' };
+  if (!user?.resetPasswordOtp || !(user.resetPasswordExpires > now) || user.isSuspended) {
+    return res.status(400).json(invalidCode);
   }
 
-  user.password = newPassword;
-  user.resetPasswordOtp = null;
-  user.resetPasswordExpires = null;
-  user.resetOtpAttempts = 0;
-  user.resetOtpLockedUntil = null;
-  user.tokenVersion = (user.tokenVersion || 0) + 1;
-  await user.save();
+  const currentCode = () => ({
+    _id: user._id,
+    resetPasswordOtp: user.resetPasswordOtp,
+    resetPasswordExpires: { $eq: user.resetPasswordExpires, $gt: new Date() },
+    isSuspended: { $ne: true },
+    $or: [{ resetOtpLockedUntil: null }, { resetOtpLockedUntil: { $lte: new Date() } }],
+  });
+
+  if (!verifyHashedOtp(user.resetPasswordOtp, otp)) {
+    const reachedLimit = { $gte: ['$resetOtpAttempts', MAX_OTP_ATTEMPTS] };
+    const attempt = await User.findOneAndUpdate(currentCode(), [
+      { $set: { resetOtpAttempts: { $add: [{ $ifNull: ['$resetOtpAttempts', 0] }, 1] } } },
+      { $set: {
+        resetPasswordOtp: { $cond: [reachedLimit, null, '$resetPasswordOtp'] },
+        resetPasswordExpires: { $cond: [reachedLimit, null, '$resetPasswordExpires'] },
+        resetOtpLockedUntil: { $cond: [reachedLimit, new Date(now.getTime() + OTP_LOCK_MS), '$resetOtpLockedUntil'] },
+      } },
+    ], { new: true, updatePipeline: true, projection: { resetOtpAttempts: 1 } });
+    if (attempt?.resetOtpAttempts >= MAX_OTP_ATTEMPTS) {
+      return res.status(429).json({ success: false, message: 'Too many invalid codes. Reset locked for 15 minutes.' });
+    }
+    return res.status(400).json(invalidCode);
+  }
+
+  const password = await bcrypt.hash(newPassword, 10);
+  const updated = await User.updateOne(currentCode(), { $set: { ...resetCodeFields, password }, $inc: { tokenVersion: 1 } });
+  if (!updated.modifiedCount) return res.status(400).json(invalidCode);
   disconnectUser(req, user._id);
 
   res.json({

@@ -3,8 +3,9 @@ node_modules/
 
 # 2. Local Environment Variables (Security risk if uploaded)
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
+!.env.demo
 
 # 3. Expo & React Native Build/Cache files
 .expo/

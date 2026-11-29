@@ -91,7 +91,7 @@ export default function UsersPage() {
         name: officerName.trim(),
         email: officerEmail.trim(),
         password: officerPassword,
-        authorityId: officerAuthorityId || null,
+        authorityId: officerAuthorityId === 'citywide' ? null : officerAuthorityId,
       });
       setUsers((prev) => [res.data.user, ...prev]);
       setOfficerName('');
@@ -232,16 +232,19 @@ export default function UsersPage() {
                 required
               />
               <select
+                aria-label="Officer access scope"
+                required
                 value={officerAuthorityId}
                 onChange={(e) => setOfficerAuthorityId(e.target.value)}
                 className="bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs font-bold text-slate-700"
               >
-                <option value="">All Zones (Super Admin)</option>
+                <option value="" disabled>Choose a ward department</option>
                 {authorities.map((a) => (
                   <option key={a._id} value={a._id}>
                     {a.name} ({a.department})
                   </option>
                 ))}
+                <option value="citywide">Citywide access (Super Admin)</option>
               </select>
             </div>
             <button

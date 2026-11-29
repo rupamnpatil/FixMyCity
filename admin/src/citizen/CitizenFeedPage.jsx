@@ -12,6 +12,8 @@ import {
   RefreshCw,
   ClipboardList,
   Compass,
+  ListFilter,
+  RotateCcw,
 } from 'lucide-react';
 import client from '../api/client';
 import useSocket from '../hooks/useSocket';
@@ -130,6 +132,13 @@ export default function CitizenFeedPage() {
     }).sort((a, b) => (sort === 'popular' ? (b.upvoteCount || 0) - (a.upvoteCount || 0) : 0) || Date.parse(b.createdAt) - Date.parse(a.createdAt));
   }, [reports, filter, settledSearch, sort]);
 
+  const hasFilters = filter !== 'all' || Boolean(search.trim());
+  const clearFilters = () => {
+    setFilter('all');
+    setSearch('');
+    setSettledSearch('');
+  };
+
   return (
     <div className="space-y-5">
       {/* Verification Reminder */}
@@ -213,6 +222,20 @@ export default function CitizenFeedPage() {
             </button>
           ))}
         </div>
+      </div>
+
+      <div className="flex min-h-8 flex-wrap items-center justify-between gap-x-3 gap-y-1 px-1 text-sm">
+        <p role="status" className="atlas-muted flex items-center gap-2">
+          {!loading && !loadError && <>
+            <ListFilter size={16} aria-hidden="true" />
+            {t('feed.resultsShown').replace('{count}', filtered.length)}
+          </>}
+        </p>
+        {hasFilters && (
+          <button type="button" onClick={clearFilters} className="atlas-shortcut min-h-11 cursor-pointer">
+            <RotateCcw size={14} aria-hidden="true" /> {t('feed.clearFilters')}
+          </button>
+        )}
       </div>
 
       {/* Cards Grid */}

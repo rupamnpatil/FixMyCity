@@ -91,7 +91,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       })
       .catch((error) => {
         if (controller.signal.aborted || sessionStore().getItem(sessionKeys.token) !== token) return;
-        if (isAxiosError(error) && [401, 403].includes(error.response?.status || 0)) clearSessionStorage(store);
+        if ((!demoMode && cached.role !== 'citizen') || (isAxiosError(error) && [401, 403].includes(error.response?.status || 0))) clearSessionStorage(store);
         else { setUser(cached); setSessionToken(token); }
       })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });

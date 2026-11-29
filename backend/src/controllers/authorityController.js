@@ -2,7 +2,7 @@ const mongoose = require('mongoose');
 const Authority = require('../models/Authority');
 const Report = require('../models/Report');
 const User = require('../models/User');
-const { findAuthorityForLocation } = require('../services/routingService');
+const { resolveAuthorityForLocation } = require('../services/routingService');
 
 const VALID_DEPARTMENTS = ['Roads', 'Electrical', 'Sanitation', 'Water', 'General'];
 
@@ -178,6 +178,10 @@ exports.locateAuthority = async (req, res) => {
       !Number.isFinite(x) || Math.abs(x) > 180 || !Number.isFinite(y) || Math.abs(y) > 90) {
     return res.status(400).json({ success: false, message: 'Enter valid longitude and latitude.' });
   }
-  const authority = await findAuthorityForLocation(x, y, typeof category === 'string' ? category : null);
-  res.json({ success: true, authority });
+  const { authority, department, reason } = await resolveAuthorityForLocation(x, y, typeof category === 'string' ? category : null);
+  const routing = { department, reason };
+  if (authority && req.user?.role === 'admin' && !req.user.authorityId) {
+    routing.activeOfficers = await User.countDocuments({ role: 'admin', authorityId: authority._id, isSuspended: { $ne: true } });
+  }
+  res.json({ success: true, authority, routing });
 };

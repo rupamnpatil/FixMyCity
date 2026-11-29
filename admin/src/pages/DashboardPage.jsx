@@ -65,6 +65,7 @@ export default function DashboardPage() {
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
   const [totalCount, setTotalCount] = useState(0);
+  const [loadedQueueKey, setLoadedQueueKey] = useState(null);
 
   // Filters
   const [filterStatus, setFilterStatus] = useState('');
@@ -75,6 +76,7 @@ export default function DashboardPage() {
   const [search, setSearch] = useState('');
   const [settledSearch, setSettledSearch] = useState('');
   const [sortBy, setSortBy] = useState('newest');
+  const queueKey = JSON.stringify([page, filterStatus, filterCategory, filterAuthority, filterFlagged, filterOverdue, settledSearch.trim(), sortBy]);
 
   // States
   const [loading, setLoading] = useState(true);
@@ -100,6 +102,7 @@ export default function DashboardPage() {
   const [summaryCounts, setSummaryCounts] = useState(null);
   const fetchSeqRef = useRef(0);
   const realtimeReload = useRef(null);
+  const currentQueueKey = useRef(queueKey);
 
   useEffect(() => {
     const timer = setTimeout(() => { setSettledSearch(search); setPage(1); }, 250);
@@ -141,7 +144,10 @@ export default function DashboardPage() {
       if (seq !== fetchSeqRef.current) return;
 
       const nextReports = reportsRes.data.reports || [];
+      const visibleIds = new Set(nextReports.map((report) => report._id));
       setReports(nextReports);
+      setLoadedQueueKey(queueKey);
+      setSelectedIds((ids) => ids.filter((id) => visibleIds.has(id)));
       setTotalCount(reportsRes.data.totalCount ?? nextReports.length);
       setTotalPages(reportsRes.data.totalPages ?? 1);
       if (targetPage > (reportsRes.data.totalPages ?? 1)) setPage(reportsRes.data.totalPages ?? 1);
@@ -162,9 +168,11 @@ export default function DashboardPage() {
 
   useEffect(() => {
     clearTimeout(realtimeReload.current);
+    currentQueueKey.current = queueKey;
+    setSelectedIds([]);
     fetchReports(false, page);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [page, filterStatus, filterCategory, filterAuthority, filterFlagged, filterOverdue, settledSearch, sortBy]);
+  }, [queueKey]);
 
   useEffect(() => {
     if (!ticketParam) { setSelected(null); return; }
@@ -224,6 +232,9 @@ export default function DashboardPage() {
   );
 
   const filtered = reports;
+  const selectionMatchesQueue = loadedQueueKey === queueKey && search.trim() === settledSearch.trim() && !loadError;
+  const canChangeSelection = selectionMatchesQueue && !bulkUpdating;
+  const allTicketsSelected = filtered.length > 0 && filtered.every((report) => selectedIds.includes(report._id));
 
   useEffect(() => {
     const onKeyDown = (e) => {
@@ -361,7 +372,7 @@ export default function DashboardPage() {
   };
 
   const handleBulkStatusUpdate = async () => {
-    if (selectedIds.length === 0) return;
+    if (!canChangeSelection || selectedIds.length === 0) return;
     setBulkUpdating(true);
     try {
       const results = await Promise.allSettled(
@@ -374,9 +385,9 @@ export default function DashboardPage() {
       );
       const failed = selectedIds.filter((_, index) => results[index].status === 'rejected');
       const updated = selectedIds.length - failed.length;
-      showToast(failed.length ? `${updated} updated. ${failed.length} failed and remain selected.` : `Updated ${updated} tickets to ${STATUS_LABELS[bulkStatus]}.`, failed.length ? 'error' : 'success');
-      setSelectedIds(failed);
-      await fetchReports();
+      showToast(failed.length ? `${updated} updated. ${failed.length} failed.` : `Updated ${updated} tickets to ${STATUS_LABELS[bulkStatus]}.`, failed.length ? 'error' : 'success');
+      setSelectedIds((ids) => ids.filter((id) => failed.includes(id)));
+      if (currentQueueKey.current === queueKey) await fetchReports();
     } catch (err) {
       showToast(err.response?.data?.message || 'Bulk update failed.', 'error');
     } finally {
@@ -485,9 +496,23 @@ export default function DashboardPage() {
     showToast(`Exported ${rows.length} rows to CSV.`, 'success');
   };
 
-  const hasActiveFilters = Boolean(
-    filterStatus || filterCategory || filterAuthority || filterFlagged || filterOverdue || search.trim()
-  );
+  const clearSearch = () => {
+    setSearch('');
+    setSettledSearch('');
+  };
+
+  const activeFilters = [
+    filterStatus && { key: 'status', label: getStatusLabel(filterStatus), clear: () => setFilterStatus('') },
+    filterCategory && { key: 'category', label: getCategoryLabel(filterCategory), clear: () => setFilterCategory('') },
+    !isWardOfficer && filterAuthority && {
+      key: 'ward',
+      label: filterAuthority === 'unassigned' ? 'Unassigned Only' : authorities.find((ward) => ward._id === filterAuthority)?.name || 'Selected ward',
+      clear: () => setFilterAuthority(''),
+    },
+    filterFlagged && { key: 'flagged', label: 'Flagged', clear: () => setFilterFlagged(false) },
+    filterOverdue && { key: 'overdue', label: 'Overdue', clear: () => setFilterOverdue(false) },
+    search.trim() && { key: 'search', label: search.trim(), clear: clearSearch },
+  ].filter(Boolean);
 
   const resetAllFilters = () => {
     setFilterStatus('');
@@ -495,16 +520,12 @@ export default function DashboardPage() {
     setFilterAuthority('');
     setFilterFlagged(false);
     setFilterOverdue(false);
-    setSearch('');
+    clearSearch();
     setPage(1);
   };
 
   const toggleSelectAll = () => {
-    if (selectedIds.length === filtered.length) {
-      setSelectedIds([]);
-    } else {
-      setSelectedIds(filtered.map((r) => r._id));
-    }
+    setSelectedIds(allTicketsSelected ? [] : filtered.map((report) => report._id));
   };
 
   const toggleRowId = (id) => {
@@ -666,7 +687,8 @@ export default function DashboardPage() {
         <div className="relative flex-1 min-w-[200px] max-w-sm">
           <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
           <input
-            type="text"
+            type="search"
+            aria-label="Search tickets"
             placeholder="Search ID, address, description, citizen..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
@@ -675,6 +697,7 @@ export default function DashboardPage() {
         </div>
 
         <select
+          aria-label="Filter tickets by category"
           value={filterCategory}
           onChange={(e) => {
             setFilterCategory(e.target.value);
@@ -692,6 +715,7 @@ export default function DashboardPage() {
 
         {!isWardOfficer && (
           <select
+            aria-label="Filter tickets by municipal ward"
             value={filterAuthority}
             onChange={(e) => {
               setFilterAuthority(e.target.value);
@@ -710,6 +734,7 @@ export default function DashboardPage() {
         )}
 
         <select
+          aria-label="Sort tickets"
           value={sortBy}
           onChange={(e) => { setSortBy(e.target.value); setPage(1); }}
           className="bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-700"
@@ -721,16 +746,6 @@ export default function DashboardPage() {
         </select>
 
         {loadError && <p role="alert" className="w-full rounded-lg bg-red-50 px-3 py-2 text-sm text-red-800">{loadError} <button type="button" onClick={() => fetchReports(true)} className="font-bold underline">Try again</button></p>}
-        {hasActiveFilters && (
-          <button
-            onClick={resetAllFilters}
-            className="inline-flex items-center gap-1 text-xs font-bold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 px-2.5 py-1.5 rounded-lg cursor-pointer"
-          >
-            <RotateCcw className="w-3 h-3" />
-            <span>Reset</span>
-          </button>
-        )}
-
         <div className="ml-auto flex items-center gap-2">
           <div className="inline-flex items-center gap-1 bg-white border border-slate-200 rounded-lg px-1.5 py-1 text-[11px] font-bold text-slate-600 tabular-nums">
             <button
@@ -772,6 +787,27 @@ export default function DashboardPage() {
           </button>
         </div>
       </div>
+
+      {activeFilters.length > 0 && (
+        <div role="group" aria-label="Active ticket filters" className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-slate-200 bg-white px-3 pb-2 sm:px-5">
+          {activeFilters.map(({ key, label, clear }) => (
+            <button
+              key={key}
+              type="button"
+              aria-label={`Remove filter ${label}`}
+              title={label}
+              onClick={() => { clear(); setPage(1); }}
+              className="inline-flex min-h-9 min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 text-xs font-semibold text-emerald-900 hover:border-emerald-500 hover:bg-emerald-100"
+            >
+              <span className="max-w-56 truncate">{label}</span>
+              <X size={13} className="shrink-0" aria-hidden="true" />
+            </button>
+          ))}
+          <button type="button" onClick={resetAllFilters} className="inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-lg px-2 text-xs font-semibold text-slate-700 hover:bg-slate-100">
+            <RotateCcw size={13} aria-hidden="true" /> Clear all filters
+          </button>
+        </div>
+      )}
 
       {/* Live Socket Notification Banner */}
       {liveToast && (
@@ -859,13 +895,15 @@ export default function DashboardPage() {
 
         {viewMode === 'table' && (
           <main className="atlas-ops-pane flex-1 flex flex-col min-w-0 bg-white overflow-hidden">
-            {selectedIds.length > 0 && (
-              <div className="px-5 py-2.5 bg-[#0B1F3A] text-white flex items-center justify-between gap-3 shrink-0">
-                <span className="text-xs font-bold">
-                  {selectedIds.length} ticket(s) selected
+            {selectionMatchesQueue && selectedIds.length > 0 && (
+              <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 bg-[#0B1F3A] px-3 py-2.5 text-white sm:px-5">
+                <span role="status" className="text-xs font-bold">
+                  {selectedIds.length} selected on this page
                 </span>
                 <div className="flex items-center gap-2">
                   <select
+                    aria-label="Bulk ticket status"
+                    disabled={bulkUpdating}
                     value={bulkStatus}
                     onChange={(e) => setBulkStatus(e.target.value)}
                     className="bg-white/10 border border-white/20 text-white rounded-lg px-2.5 py-1 text-xs font-bold"
@@ -886,6 +924,7 @@ export default function DashboardPage() {
                   </button>
                   <button
                     type="button"
+                    disabled={bulkUpdating}
                     onClick={() => setSelectedIds([])}
                     className="text-xs text-slate-300 hover:text-white px-2 cursor-pointer"
                   >
@@ -902,7 +941,10 @@ export default function DashboardPage() {
                     <th className="py-3 px-3 w-9">
                       <input
                         type="checkbox"
-                        checked={filtered.length > 0 && selectedIds.length === filtered.length}
+                        aria-label="Select all tickets on this page"
+                        ref={(node) => { if (node) node.indeterminate = selectionMatchesQueue && selectedIds.length > 0 && !allTicketsSelected; }}
+                        disabled={!canChangeSelection || filtered.length === 0}
+                        checked={selectionMatchesQueue && allTicketsSelected}
                         onChange={toggleSelectAll}
                       />
                     </th>
@@ -929,7 +971,9 @@ export default function DashboardPage() {
                         <td className="py-2.5 px-3" onClick={(e) => e.stopPropagation()}>
                           <input
                             type="checkbox"
-                            checked={selectedIds.includes(r._id)}
+                            aria-label={`Select ticket ${r.description || r._id}`}
+                            disabled={!canChangeSelection}
+                            checked={selectionMatchesQueue && selectedIds.includes(r._id)}
                             onChange={() => toggleRowId(r._id)}
                           />
                         </td>

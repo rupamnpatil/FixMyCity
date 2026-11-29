@@ -1,11 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Building2, Camera, CheckCheck, ChevronRight, ClipboardList, Construction, Droplets, Landmark, Lightbulb, MapPin, ShieldCheck, Trash2, Users, Waypoints } from 'lucide-react';
+import { ArrowDown, ArrowRight, Building2, Camera, CheckCheck, ChevronDown, ChevronRight, CircleHelp, ClipboardList, Construction, Droplets, Landmark, Lightbulb, MapPin, ShieldCheck, Trash2, Users, Waypoints } from 'lucide-react';
 import { motion, useReducedMotion, animate } from 'framer-motion';
 import { useAuth, homeFor } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import client from '../api/client';
 import { demoMode } from '../services/config';
+import { CATEGORIES } from '../utils/civicConstants';
 import ReportPreview from '../components/ReportPreview';
 import InstallPrompt from '../components/InstallPrompt';
 import './landing.css';
@@ -16,6 +17,8 @@ const reportShortcuts = [
   { category: 'water', Icon: Droplets },
   { category: 'sanitation', Icon: Trash2 },
 ];
+const moreReportTypes = CATEGORIES.filter(({ id }) => !reportShortcuts.some(({ category }) => category === id));
+const faqTopics = ['account', 'duplicates', 'routing', 'repairs'];
 
 function Count({ value }) {
   const reduced = useReducedMotion();
@@ -43,17 +46,21 @@ export default function LandingPage() {
   const staff = user && user.role !== 'citizen';
   const portalPath = user ? homeFor(user.role) : '/login';
   const reportPath = user?.role === 'citizen' ? '/app/report' : '/signup';
+  const categoryPath = (category) => user?.role === 'citizen'
+    ? homeFor('citizen', 'report', category)
+    : `/signup?category=${category}`;
 
   return (
     <div className="atlas-public">
-      <InstallPrompt />
       <header className="public-header">
         <nav aria-label="Main navigation" className="public-container public-navigation">
           <Link to="/" className="civic-brand">
             <span className="atlas-brand-mark"><Waypoints size={21} aria-hidden="true" /></span> FixMyCity
           </Link>
           <div className="public-nav-actions">
-            <a href="#how-it-works" className="public-how-link">{t('landing.how')}</a>
+            <a href="#how-it-works" className="public-section-link">{t('landing.how')}</a>
+            <a href="#on-your-phone" className="public-section-link public-phone-link">{t('landing.install.nav')}</a>
+            <a href="#faqs" className="public-section-link">{t('landing.faq.nav')}</a>
             <select aria-label="Site language" value={lang} onChange={(event) => setLanguage(event.target.value)}>
               {languages.map((item) => <option value={item.code} key={item.code}>{item.label}</option>)}
             </select>
@@ -77,6 +84,9 @@ export default function LandingPage() {
                   <ClipboardList size={16} aria-hidden="true" />{t('landing.track')}
                 </Link>}
               </div>
+              <a href="#repair-example" className="public-example-link">
+                <ArrowDown size={16} aria-hidden="true" /> {t('landing.viewExample')}
+              </a>
             </div>
             <ReportPreview />
           </div>
@@ -85,18 +95,33 @@ export default function LandingPage() {
         {!staff && (
           <section className="public-report-shortcuts" aria-labelledby="public-report-shortcuts-heading">
             <div className="public-container public-report-shortcuts-inner">
-              <h2 id="public-report-shortcuts-heading">{t('landing.reportShortcuts')}</h2>
-              <ul>
+              <h2 id="public-report-shortcuts-heading" className="public-section-title">{t('landing.reportShortcuts')}</h2>
+              <ul className="public-report-shortcut-grid">
                 {reportShortcuts.map(({ category, Icon }) => (
                   <li key={category}>
-                    <Link to={user?.role === 'citizen' ? homeFor('citizen', 'report', category) : '/signup?category=' + category}>
+                    <Link to={categoryPath(category)} aria-label={getCategoryLabel(category)} aria-describedby={`issue-example-${category}`} className={`public-report-shortcut public-report-shortcut--${category}`}>
                       <span className="public-report-shortcut-icon"><Icon size={19} aria-hidden="true" /></span>
-                      <span>{getCategoryLabel(category)}</span>
-                      <ChevronRight size={16} className="public-report-shortcut-arrow" aria-hidden="true" />
+                      <span className="public-report-shortcut-name">{getCategoryLabel(category)}</span>
+                      <ArrowRight size={16} className="public-report-shortcut-arrow" aria-hidden="true" />
+                      <span id={`issue-example-${category}`} className="public-report-shortcut-example">{t(`landing.issueExamples.${category}`)}</span>
                     </Link>
                   </li>
                 ))}
               </ul>
+              <details className="public-more-issues">
+                <summary className="public-disclosure">{t('landing.moreIssues')}<ChevronDown size={17} aria-hidden="true" /></summary>
+                <ul>
+                  {moreReportTypes.map(({ id, emoji }) => (
+                    <li key={id}>
+                      <Link to={categoryPath(id)}>
+                        <span aria-hidden="true">{emoji}</span>
+                        <span>{getCategoryLabel(id)}</span>
+                        <ChevronRight size={15} aria-hidden="true" />
+                      </Link>
+                    </li>
+                  ))}
+                </ul>
+              </details>
             </div>
           </section>
         )}
@@ -115,12 +140,21 @@ export default function LandingPage() {
                   <dd><Icon size={21} aria-hidden="true" /><Count value={value} /></dd>
                 </div>
               ))}</dl>
+              {stats.reportCount > 0 && (
+                <div className="public-resolution">
+                  <div className="public-resolution-label">
+                    <span>{t('landing.resolvedShare')}</span>
+                    <strong>{(stats.resolvedCount / stats.reportCount).toLocaleString(`${lang}-IN`, { style: 'percent', maximumFractionDigits: 1 })}</strong>
+                  </div>
+                  <meter min={0} max={stats.reportCount} value={stats.resolvedCount} aria-label={t('landing.resolvedShare')} />
+                </div>
+              )}
             </div>
           </section>
         )}
 
-        <section id="how-it-works" className="public-container public-guide">
-          <h2 className="public-section-title">{t('landing.how')}</h2>
+        <section id="how-it-works" tabIndex={-1} aria-labelledby="public-guide-heading" className="public-container public-guide">
+          <h2 id="public-guide-heading" className="public-section-title">{t('landing.how')}</h2>
           <div className="public-guide-grid">
             {[[Camera, 'photo'], [MapPin, 'pin'], [ShieldCheck, 'repair']].map(([Icon, key], index) => (
               <motion.article key={key} initial={reduced ? false : { opacity: 0, y: 12 }} whileInView={{ opacity: 1, y: 0 }}
@@ -133,17 +167,36 @@ export default function LandingPage() {
           </div>
         </section>
         <div className="public-container public-portals">
-          <article>
-            <Users size={24} aria-hidden="true" />
+          <article className="public-portal-residents">
+            <span className="public-portal-icon"><Users size={23} aria-hidden="true" /></span>
             <h2>{t('landing.residents')}</h2><p>{t('landing.residentBody')}</p>
-            <Link to={reportPath} state={{ action: 'report' }}>{t('landing.entry')}</Link>
+            <Link to={reportPath} state={{ action: 'report' }}>{t('landing.entry')} <ArrowRight size={16} aria-hidden="true" /></Link>
           </article>
-          <article>
-            <Building2 size={24} aria-hidden="true" />
+          <article className="public-portal-staff">
+            <span className="public-portal-icon"><Building2 size={23} aria-hidden="true" /></span>
             <h2>{t('landing.staff')}</h2><p>{t('landing.staffBody')}</p>
-            <Link to={staff ? portalPath : '/login/staff'}>{t('landing.staffLink')}</Link>
+            <Link to={staff ? portalPath : '/login/staff'}>{t('landing.staffLink')} <ArrowRight size={16} aria-hidden="true" /></Link>
           </article>
         </div>
+        <InstallPrompt />
+        <section id="faqs" tabIndex={-1} aria-labelledby="public-faq-heading" className="public-faq">
+          <div className="public-container public-faq-grid">
+            <div className="public-faq-intro">
+              <h2 id="public-faq-heading" className="public-section-title">{t('landing.faq.title')}</h2>
+              <Link to="/support" className="public-faq-support"><CircleHelp size={18} aria-hidden="true" /> {t('landing.help')} <ArrowRight size={16} aria-hidden="true" /></Link>
+            </div>
+            <div className="public-faq-list">
+              {faqTopics.map((topic) => (
+                <details key={topic} name="public-home-faq">
+                  <summary className="public-disclosure">
+                    {t(`landing.faq.${topic}.question`)}<ChevronDown size={18} aria-hidden="true" />
+                  </summary>
+                  <p>{t(`landing.faq.${topic}.answer`)}</p>
+                </details>
+              ))}
+            </div>
+          </div>
+        </section>
       </main>
       <footer className="public-footer"><div className="public-container">
         <Link to="/" className="civic-brand">FixMyCity</Link>

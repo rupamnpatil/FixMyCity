@@ -81,10 +81,16 @@ function area(ward: Ward) {
   }, 0));
 }
 function route(lng: number, lat: number, category: string) {
-  const department = category ? ({ pothole: 'Roads', streetlight: 'Electrical', traffic_signal: 'Electrical', sanitation: 'Sanitation', tree: 'Sanitation', water: 'Water', drainage: 'Water' } as Record<string, string>)[category] || 'General' : null;
-  const fitness = (ward: Ward) => !department || ward.department === department ? 0 : ward.department === 'General' ? 1 : 2;
-  return db.wards.filter((ward) => shapeContains(ward, lng, lat)).sort((a, b) =>
-    fitness(a) - fitness(b) || area(a) - area(b))[0] ?? null;
+  const departments = { pothole: 'Roads', streetlight: 'Electrical', traffic_signal: 'Electrical', sanitation: 'Sanitation', tree: 'Sanitation', water: 'Water', drainage: 'Water' } as Record<string, string>;
+  const department = category ? (Object.hasOwn(departments, category) ? departments[category] : 'General') : null;
+  const matches = db.wards.filter((ward) => shapeContains(ward, lng, lat));
+  const authority = matches.filter((ward) => !department || ward.department === department || ward.department === 'General').sort((a, b) => {
+    if (department && a.department !== b.department) return a.department === department ? -1 : 1;
+    return area(a) - area(b) || a._id.localeCompare(b._id);
+  })[0] ?? null;
+  const reason = !matches.length ? 'outside_coverage' : !authority ? 'no_department'
+    : !department ? 'location' : authority.department === department ? 'matched_department' : 'general_fallback';
+  return { authority, reason, department };
 }
 function near(report: Report, lng: number, lat: number, meters: number) {
   const [x, y] = report.location.coordinates;
@@ -95,6 +101,14 @@ function notify(userId: string, title: string, message: string, link: string) {
   const item = { _id: id(), userId, title, message, link, read: false, createdAt: now() };
   db.notifications.unshift(item);
   emitDemo('notification:new', item, [userId]);
+}
+function notifyQueue(report: Report) {
+  const admins = db.accounts.filter((entry) => entry.role === 'admin' && !entry.isSuspended);
+  const queueOfficers = admins.filter((entry) => entry.authorityId === report.ward);
+  const recipients = queueOfficers.length ? queueOfficers : admins.filter((entry) => !entry.authorityId);
+  const unstaffed = Boolean(report.ward && !queueOfficers.length);
+  const title = unstaffed ? `Unstaffed queue: ${wardById(report.ward)?.name}` : report.ward ? 'New civic report' : 'New unassigned civic report';
+  recipients.forEach((entry) => notify(entry._id, title, report.description, `/admin?ticket=${report._id}`));
 }
 function reportEvent(name: string, report: Report) {
   for (const user of db.accounts) {
@@ -221,7 +235,7 @@ export async function demoRequest(method: string, url: URL, input: Input, auth: 
   const lat = Number(query.get('lat'));
   if (path === '/reports/reverse-geocode' && get) {
     const close = db.reports.find((report) => near(report, lng, lat, 250));
-    return ok({ address: close?.address || route(lng, lat, '')?.name || '' });
+    return ok({ address: close?.address || route(lng, lat, '').authority?.name || '' });
   }
   const user = session(auth);
   const staff = user.role === 'admin';
@@ -265,10 +279,14 @@ export async function demoRequest(method: string, url: URL, input: Input, auth: 
   if (path === '/reports/analytics' && get) { requireStaff(); return ok({ analytics: stats(db.reports.filter(scoped)) }); }
   if (get && ['/reports', '/reports/feed', '/reports/nearby', '/reports/my'].includes(path)) {
     if (path === '/reports') requireStaff();
+    const nearbyCategory = query.get('category');
+    const duplicateQueue = path === '/reports/nearby' && query.get('activeOnly') === 'true' && nearbyCategory
+      ? route(lng, lat, nearbyCategory).authority?._id ?? null : undefined;
     let rows = db.reports.filter((row) => {
       if (path === '/reports' && !scoped(row)) return false;
       if (path === '/reports/my' && row.reporter !== user._id) return false;
       if (path === '/reports/nearby' && !near(row, lng, lat, Number(query.get('radius')) || 5000)) return false;
+      if (duplicateQueue !== undefined && row.ward !== duplicateQueue) return false;
       if (query.get('activeOnly') === 'true' && !active(row)) return false;
       if (query.get('status') && row.status !== query.get('status')) return false;
       if (query.get('category') && row.category !== query.get('category')) return false;
@@ -314,7 +332,9 @@ export async function demoRequest(method: string, url: URL, input: Input, auth: 
     const description = text(input.description);
     if (!categories.includes(category) || !description || description.length > 500 || !Number.isFinite(x) || !Number.isFinite(y) || Math.abs(x) > 180 || Math.abs(y) > 90) fail(400, 'Check the category, description, and location.');
     const photoUrl = await photo(input.photo);
-    const duplicate = db.reports.find((item) => active(item) && item.category === category && near(item, x, y, 50));
+    const { authority } = route(x, y, category);
+    const ward = authority?._id ?? null;
+    const duplicate = db.reports.find((item) => active(item) && item.category === category && item.ward === ward && near(item, x, y, 50));
     if (duplicate) {
       duplicate.corroborations.push({ userId: user._id, description, note: description, photoUrl, createdAt: now() });
       if (duplicate.reporter !== user._id) vote(duplicate, false);
@@ -322,18 +342,16 @@ export async function demoRequest(method: string, url: URL, input: Input, auth: 
       reportEvent('report:updated', duplicate);
       return ok({ report: ticket(duplicate, user), merged: true, message: 'Your evidence was added to the existing ticket.' });
     }
-    const ward = route(x, y, category)?._id ?? null;
+    const status = ward ? 'assigned' : 'submitted';
     const createdAt = now();
     const report: Report = { _id: id(), reporter: user._id, ward, category, description, address: text(input.address),
       location: { type: 'Point', coordinates: [x, y] }, photoUrl, resolvedPhotoUrl: '', resolvedAt: null, awardedResolution: false,
-      status: ward ? 'assigned' : 'submitted', priority: 'medium', createdAt, updatedAt: createdAt,
-      voters: [], flags: [], corroborations: [], statusHistory: [{ status: 'submitted', note: 'Resident submitted the report.', changedBy: user._id, timestamp: createdAt }] };
+      status, priority: 'medium', createdAt, updatedAt: createdAt,
+      voters: [], flags: [], corroborations: [], statusHistory: [{ status, note: authority ? `Auto-routed to ${authority.name} (${authority.department})` : 'Awaiting manual routing', changedBy: user._id, timestamp: createdAt }] };
     db.reports.unshift(report);
     user.points += 10;
     reportEvent('report:new', report);
-    db.accounts.filter((entry) => entry.role === 'admin' && (!entry.authorityId || entry.authorityId === ward)).forEach((entry) => {
-      notify(entry._id, 'New civic report', description, `/admin?ticket=${report._id}`);
-    });
+    notifyQueue(report);
     persist();
     return ok({ report: ticket(report, user), merged: false });
   }
@@ -361,7 +379,15 @@ export async function demoRequest(method: string, url: URL, input: Input, auth: 
         requireSuper();
         const ward = text(input.authorityId);
         if (ward && !wardById(ward)) fail(404, 'Ward not found.');
-        report.ward = ward || null;
+        const previousWard = report.ward;
+        const nextWard = ward || null;
+        if (previousWard !== nextWard) {
+          report.ward = nextWard;
+          if (nextWard && report.status === 'submitted') report.status = 'assigned';
+          const previousOfficers = db.accounts.filter((entry) => entry.role === 'admin' && previousWard && entry.authorityId === previousWard);
+          emitDemo('report:deleted', { id: report._id }, previousOfficers.map((entry) => entry._id));
+          notifyQueue(report);
+        }
       }
       if (['low', 'medium', 'high'].includes(text(input.priority))) report.priority = text(input.priority);
     } else if (patch && action === 'status') {
@@ -407,7 +433,13 @@ export async function demoRequest(method: string, url: URL, input: Input, auth: 
   if (path === '/authorities' && get) return ok({ authorities: db.wards.map((ward) => ({
     ...ward, reportCount: db.reports.filter((report) => report.ward === ward._id).length,
   })) });
-  if (path === '/authorities/locate' && get) return ok({ authority: route(lng, lat, query.get('category') || '') });
+  if (path === '/authorities/locate' && get) {
+    const { authority, reason, department } = route(lng, lat, query.get('category') || '');
+    const activeOfficers = authority && staff && !user.authorityId
+      ? db.accounts.filter((entry) => entry.role === 'admin' && !entry.isSuspended && entry.authorityId === authority._id).length
+      : undefined;
+    return ok({ authority, routing: { reason, department, activeOfficers } });
+  }
   if (path === '/authorities' || path.startsWith('/authorities/')) {
     requireSuper();
     const key = path.split('/')[2];
@@ -473,7 +505,7 @@ export async function demoRequest(method: string, url: URL, input: Input, auth: 
     const members = db.accounts.filter((entry) => entry.role === 'citizen' && !entry.isSuspended).sort((a, b) => b.points - a.points).slice(0, 10);
     return ok({ leaderboard: members.map((entry) => ({
       _id: entry._id, name: entry.name, points: entry.points, badges: userStats(entry).badges,
-      isEmailVerified: entry.isEmailVerified, isPhoneVerified: entry.isPhoneVerified, ...(staff ? { email: entry.email, phone: entry.phone } : {}),
+      isEmailVerified: entry.isEmailVerified, isPhoneVerified: entry.isPhoneVerified,
     })) });
   }
   function deleteAccount(account: Account) {
@@ -547,7 +579,7 @@ export async function simulateIncomingReport() {
   for (let attempt = 0; attempt < 20; attempt++) {
     const lng = centerLng + (Math.random() - 0.5) * 0.008;
     const lat = centerLat + (Math.random() - 0.5) * 0.008;
-    if (route(lng, lat, 'pothole')?._id !== ward._id || db.reports.some((report) => active(report) && report.category === 'pothole' && near(report, lng, lat, 50))) continue;
+    if (route(lng, lat, 'pothole').authority?._id !== ward._id || db.reports.some((report) => active(report) && report.category === 'pothole' && near(report, lng, lat, 50))) continue;
     await demoRequest('post', new URL('https://demo.fixmycity.example/api/reports'), {
       lat, lng, category: 'pothole', photo: await sample.blob(), address: ward.name,
       description: 'New sample report: damaged asphalt beside a pedestrian route.',

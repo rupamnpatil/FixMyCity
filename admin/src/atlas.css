@@ -127,6 +127,10 @@
 .atlas-segmented > button[aria-pressed='true'] { color: var(--civic-forest); background: #dcece1; box-shadow: inset 0 0 0 1px #cfdfd3; }
 .atlas-citizen-cards { grid-template-columns: repeat(auto-fill, minmax(min(100%, 310px), 1fr)); }
 @media (min-width: 640px) { .atlas-citizen-cards:has(> :last-child:nth-child(2)) { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.atlas-my-reports-filters button:hover { border-color: #a1bea9; }
+.atlas-my-reports-filters button[aria-pressed='true'] { border-color: #8eb69e; background: var(--civic-soft); color: var(--civic-forest); }
+.atlas-my-reports-count { color: var(--civic-forest); background: #e8efe6; }
+.atlas-my-reports-filters button[aria-pressed='true'] .atlas-my-reports-count { background: var(--civic-forest); color: #fff; }
 
 .atlas-desk-heading, .atlas-desk-band, .atlas-workspace .civic-queue-filters { background: #fff; }
 .atlas-desk-band { border-color: var(--civic-line); }

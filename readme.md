@@ -188,8 +188,8 @@ Make sure you have these installed and set up before starting:
 ### 1. Clone the Repository
 
 ```bash
-git clone https://github.com/YOUR_USERNAME/fixmycity.git
-cd fixmycity
+git clone --branch codex/web-deploy https://github.com/rupamnpatil/FixMyCity.git
+cd FixMyCity
 ```
 
 ### 2. Backend Setup
@@ -211,7 +211,7 @@ Open `.env` and fill in your credentials:
 PORT=5000
 NODE_ENV=development
 MONGO_URI=mongodb+srv://USERNAME:PASSWORD@cluster.mongodb.net/civic_platform
-JWT_SECRET=make_this_a_long_random_string
+JWT_SECRET=<generate-a-unique-random-secret>
 JWT_EXPIRES_IN=7d
 CLOUDINARY_CLOUD_NAME=your_cloud_name
 CLOUDINARY_API_KEY=your_api_key
@@ -219,10 +219,10 @@ CLOUDINARY_API_SECRET=your_api_secret
 CLIENT_URL=*
 ```
 
-Seed the database to create sample municipal zones and demo users:
+For a disposable development database, set `SEED_ADMIN_PASSWORD`, `SEED_OFFICER_PASSWORD`, and `SEED_CITIZEN_PASSWORD` in `backend/.env`. Confirm the database name before running the seed command, which replaces existing records.
 
 ```bash
-npm run seed
+npm run seed -- --confirm
 ```
 
 ### 3. Mobile App Setup
@@ -321,14 +321,14 @@ Open **http://localhost:3000** in your browser.
 
 ---
 
-## Demo Credentials
+## Seeded development accounts
 
-After running `npm run seed`, these accounts are created:
+The development seed script creates the accounts below using the passwords you set in `backend/.env`.
 
 | Role | Email | Password |
 |------|-------|----------|
-| Admin | admin@civic.com | admin123 |
-| Citizen | citizen@civic.com | citizen123 |
+| Admin | admin@civic.com | Set in `backend/.env` |
+| Citizen | citizen@civic.com | Set in `backend/.env` |
 
 You can also register a new citizen account directly from the mobile app.
 

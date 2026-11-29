@@ -7,7 +7,8 @@ const initSocket = (io) => {
     try {
       const token = socket.handshake.auth?.token;
       if (!token) return next(new Error('No token'));
-      const decoded = jwt.verify(token, process.env.JWT_SECRET);
+      const decoded = jwt.verify(token, process.env.JWT_SECRET, { algorithms: ['HS256'] });
+      if (typeof decoded.exp !== 'number') return next(new Error('Session expiration required'));
       const user = await User.findById(decoded.id).select(
         '-password -phoneOtp -emailOtp -resetPasswordOtp'
       );
@@ -16,7 +17,9 @@ const initSocket = (io) => {
       const userTv = typeof user.tokenVersion === 'number' ? user.tokenVersion : 0;
       if (tokenTv !== userTv) return next(new Error('Session invalidated'));
       if (user.isSuspended) return next(new Error('Account suspended'));
+      if (decoded.exp * 1000 <= Date.now()) return next(new Error('Session expired'));
       socket.user = user;
+      socket.data.expiresAt = decoded.exp * 1000;
       next();
     } catch (err) {
       next(new Error('Authentication failed'));
@@ -25,6 +28,7 @@ const initSocket = (io) => {
 
   io.on('connection', (socket) => {
     const user = socket.user;
+    const expiryTimer = setTimeout(() => socket.disconnect(true), Math.max(0, Math.min(socket.data.expiresAt - Date.now(), 2 ** 31 - 1)));
     if (process.env.NODE_ENV !== 'production') {
       console.log(`🔌 Socket connected: ${user.email} (${user.role})`);
     }
@@ -42,6 +46,7 @@ const initSocket = (io) => {
     }
 
     socket.on('disconnect', () => {
+      clearTimeout(expiryTimer);
       if (process.env.NODE_ENV !== 'production') {
         console.log(`🔌 Socket disconnected: ${user.email}`);
       }

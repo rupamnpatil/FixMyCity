@@ -93,39 +93,37 @@ const notifyReportStatusUpdated = async ({ io, report, note = '' }) => {
 };
 
 /**
- * Notify Ward Officers (or Super Admins if unassigned) when a new report enters their queue.
+ * Notify the department officers, or Super Admins when the queue is unstaffed or unassigned.
  */
 const notifyOfficersNewReport = async ({ io, report, authority = null }) => {
   if (!report || process.env.NODE_ENV === 'test') return;
   try {
-    const query = authority?._id
-      ? { role: 'admin', isSuspended: { $ne: true }, authorityId: authority._id }
-      : { role: 'admin', isSuspended: { $ne: true }, authorityId: null };
-
-    const officers = await User.find(query).select('_id').limit(25).lean();
+    const activeAdmins = { role: 'admin', isSuspended: { $ne: true } };
+    let officers = await User.find({ ...activeAdmins, authorityId: authority?._id || null }).select('_id').lean();
+    const unstaffed = Boolean(authority?._id && officers.length === 0);
+    if (unstaffed) {
+      officers = await User.find({ ...activeAdmins, authorityId: null }).select('_id').lean();
+    }
     if (officers.length === 0) return;
 
     const issueLabel = String(report.category || 'civic').replace(/_/g, ' ');
-    const title = authority?.name
-      ? `New ${issueLabel} in ${authority.name}`
-      : `New unassigned ${issueLabel} report`;
-    const message = `${String(report.description || '').slice(0, 140)}${
+    const title = unstaffed ? `Unstaffed queue: ${authority.name}`
+      : authority?.name ? `New ${issueLabel} in ${authority.name}` : `New unassigned ${issueLabel} report`;
+    const message = `${unstaffed ? 'No active officers are assigned to this queue. ' : ''}${String(report.description || '').slice(0, 140)}${
       report.address ? ` (${report.address})` : ''
     }`;
 
-    await Promise.all(
-      officers.map((officer) =>
-        createAndEmitNotification({
-          io,
-          userId: officer._id,
-          type: 'ward_new_report',
-          title,
-          message,
-          reportId: report._id,
-          link: `/admin?ticket=${report._id}`,
-        })
-      )
-    );
+    const notifications = await Notification.insertMany(officers.map((officer) => ({
+      userId: officer._id,
+      type: 'ward_new_report',
+      title: title.slice(0, 140),
+      message: message.slice(0, 400),
+      reportId: report._id,
+      link: `/admin?ticket=${report._id}`,
+    })));
+    for (const notification of notifications) {
+      io?.to(`user:${notification.userId}`).emit('notification:new', notification);
+    }
   } catch (err) {
     console.warn('⚠️ notifyOfficersNewReport skipped:', err.message);
   }

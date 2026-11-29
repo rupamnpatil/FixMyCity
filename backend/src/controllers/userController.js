@@ -1,15 +1,18 @@
 const mongoose = require('mongoose');
+const bcrypt = require('bcryptjs');
 const User = require('../models/User');
 const Report = require('../models/Report');
 const Notification = require('../models/Notification');
 const Authority = require('../models/Authority');
 const { refreshUserBadges, BADGE_RULES } = require('../services/gamificationService');
-const { signToken, serializeUser } = require('./authController');
+const { signToken, serializeUser, resetCodeFields, isValidNewPassword, PASSWORD_LENGTH_MESSAGE } = require('./authController');
+const { sanitizeReportForPublic } = require('./reportController');
 const disconnectUser = require('../sockets/disconnectUser');
 
 const escapeRegex = (str) => String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 exports.escapeRegex = escapeRegex;
+const STAFF_USER_FIELDS = 'name email phone role authorityId isSuspended isEmailVerified isPhoneVerified points';
 
 /**
  * Anonymize user civic records while removing all personal PII and indexed vote/flag links.
@@ -42,7 +45,8 @@ const anonymizeUserReportsAndInteractions = async (userId) => {
       upvoteCount: { $gt: 0 },
       $expr: { $ne: ['$upvoteCount', { $size: { $ifNull: ['$upvotes', []] } }] },
     },
-    [{ $set: { upvoteCount: { $size: { $ifNull: ['$upvotes', []] } } } }]
+    [{ $set: { upvoteCount: { $size: { $ifNull: ['$upvotes', []] } } } }],
+    { updatePipeline: true }
   );
 };
 
@@ -59,20 +63,15 @@ exports.getMyStats = async (req, res) => {
     badges: data.badges,
     stats: data.stats,
     allBadges: BADGE_RULES.map((b) => ({ id: b.id, label: b.label })),
-    recentReports: reports,
+    recentReports: reports.map((report) => sanitizeReportForPublic(report, req.user._id)),
   });
 };
 
-exports.getLeaderboard = async (req, res) => {
-  const selectFields =
-    req.user?.role === 'admin'
-      ? 'name email phone isPhoneVerified isEmailVerified points badges'
-      : 'name isPhoneVerified isEmailVerified points badges';
-
+exports.getLeaderboard = async (_req, res) => {
   const users = await User.find({ role: 'citizen', isSuspended: { $ne: true } })
     .sort('-points')
     .limit(10)
-    .select(selectFields);
+    .select('name isPhoneVerified isEmailVerified points badges');
 
   res.json({ success: true, leaderboard: users });
 };
@@ -124,15 +123,15 @@ exports.registerPushToken = async (req, res) => {
 
 exports.changeMyPassword = async (req, res) => {
   const { currentPassword, newPassword } = req.body;
-  if (!currentPassword || !newPassword) {
+  if (typeof currentPassword !== 'string' || !currentPassword || typeof newPassword !== 'string') {
     return res
       .status(400)
       .json({ success: false, message: 'Current and new password are required.' });
   }
-  if (String(newPassword).length < 8) {
+  if (!isValidNewPassword(newPassword)) {
     return res
       .status(400)
-      .json({ success: false, message: 'New password must be at least 8 characters.' });
+      .json({ success: false, message: PASSWORD_LENGTH_MESSAGE });
   }
 
   const user = await User.findById(req.user._id).select('+password');
@@ -140,15 +139,18 @@ exports.changeMyPassword = async (req, res) => {
     return res.status(401).json({ success: false, message: 'Current password is incorrect.' });
   }
 
-  user.password = newPassword;
-  user.tokenVersion = (user.tokenVersion || 0) + 1;
-  await user.save();
+  const password = await bcrypt.hash(newPassword, 10);
+  const updated = await User.findOneAndUpdate({ _id: user._id, password: user.password, isSuspended: { $ne: true } }, {
+    $set: { ...resetCodeFields, password },
+    $inc: { tokenVersion: 1 },
+  }, { new: true, projection: { role: 1, tokenVersion: 1 } });
+  if (!updated) return res.status(401).json({ success: false, message: 'Please sign in again and retry the password change.' });
   disconnectUser(req, user._id);
 
   res.json({
     success: true,
     message: 'Password updated successfully. All other sessions have been signed out.',
-    token: signToken(user),
+    token: signToken(updated),
   });
 };
 
@@ -221,7 +223,7 @@ exports.getAllUsers = async (req, res) => {
   const [users, reportCounts] = await Promise.all([
     User.find(filter)
       .populate('authorityId', 'name department')
-      .select('-password -phoneOtp -emailOtp -resetPasswordOtp')
+      .select(STAFF_USER_FIELDS)
       .sort('-createdAt')
       .limit(200)
       .lean(),
@@ -250,10 +252,10 @@ exports.createOfficer = async (req, res) => {
       .status(400)
       .json({ success: false, message: 'Name, email, and password are required.' });
   }
-  if (String(password).length < 8) {
+  if (!isValidNewPassword(password)) {
     return res
       .status(400)
-      .json({ success: false, message: 'Password must be at least 8 characters.' });
+      .json({ success: false, message: PASSWORD_LENGTH_MESSAGE });
   }
 
   const normalizedEmail = String(email).trim().toLowerCase();
@@ -285,7 +287,7 @@ exports.createOfficer = async (req, res) => {
 
   const populated = await User.findById(officer._id)
     .populate('authorityId', 'name department')
-    .select('-password -phoneOtp -emailOtp -resetPasswordOtp');
+    .select(STAFF_USER_FIELDS);
 
   res.status(201).json({ success: true, user: populated });
 };
@@ -336,7 +338,7 @@ exports.updateUserByAdmin = async (req, res) => {
 
   const populated = await User.findById(user._id)
     .populate('authorityId', 'name department')
-    .select('-password -phoneOtp -emailOtp -resetPasswordOtp');
+    .select(STAFF_USER_FIELDS);
 
   res.json({ success: true, user: populated });
 };

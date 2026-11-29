@@ -16,12 +16,13 @@ export default function ReportPreview() {
   const detailsId = useId();
 
   return (
-    <section id="repair-example" aria-labelledby={headingId} className="atlas-report-preview">
+    <section id="repair-example" tabIndex={-1} aria-labelledby={headingId} className="atlas-report-preview">
       <RepairComparison
         before="/demo/road-before.webp"
         after={stage === 'resolved' ? '/demo/road-after.webp' : undefined}
         label={t(stage === 'resolved' ? 'preview.compare' : 'preview.reportedPhoto')}
         priority
+        showViews
       />
       <header className="atlas-report-preview-header">
         <div>

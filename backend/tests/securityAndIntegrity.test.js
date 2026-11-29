@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const jwt = require('jsonwebtoken');
+const bcrypt = require('bcryptjs');
 
 process.env.JWT_SECRET = process.env.JWT_SECRET || 'test-secret-for-unit-suite';
 process.env.NODE_ENV = 'test';
@@ -13,6 +14,8 @@ const { uploadToCloudinary } = require('../src/config/cloudinary');
 const {
   computePolygonArea,
   findAuthorityForLocation,
+  findDuplicateReport,
+  resolveAuthorityForLocation,
 } = require('../src/services/routingService');
 const Authority = require('../src/models/Authority');
 const User = require('../src/models/User');
@@ -23,6 +26,8 @@ const { deleteAuthority } = require('../src/controllers/authorityController');
 const userController = require('../src/controllers/userController');
 const reportController = require('../src/controllers/reportController');
 const notificationController = require('../src/controllers/notificationController');
+const { notifyOfficersNewReport } = require('../src/services/notificationService');
+const Notification = require('../src/models/Notification');
 
 const makeRes = () => {
   const res = {
@@ -155,6 +160,80 @@ test('JWT signing embeds tokenVersion and protect middleware rejects invalidated
   assert.equal(res.statusCode, 401);
 });
 
+test('staff session tokens expire after eight hours and authentication requires an expiration', async () => {
+  const userId = '507f1f77bcf86cd799439011';
+  const staffToken = jwt.decode(authController.signToken({ _id: userId, role: 'admin' }));
+  assert.equal(staffToken.exp - staffToken.iat, 8 * 60 * 60);
+  const res = makeRes();
+  const tokenWithoutExpiry = jwt.sign({ id: userId }, process.env.JWT_SECRET);
+  await protect({ headers: { authorization: `Bearer ${tokenWithoutExpiry}` } }, res, () => {
+    assert.fail('A session without expiration was authorized');
+  });
+  assert.equal(res.statusCode, 401);
+});
+
+test('password reset changes the password once and revokes sessions in the same write', async (t) => {
+  const otp = '482913';
+  const newPassword = 'example-new-password';
+  const snapshot = {
+    _id: '507f1f77bcf86cd799439011',
+    resetPasswordOtp: authController.hashOtp(otp),
+    resetPasswordExpires: new Date(Date.now() + 60000),
+  };
+  let activeDigest = snapshot.resetPasswordOtp;
+  let change;
+  t.mock.method(User, 'findOne', () => ({ select: async () => ({ ...snapshot }) }));
+  t.mock.method(User, 'updateOne', async (filter, update) => {
+    assert.equal(filter.resetPasswordOtp, snapshot.resetPasswordOtp);
+    assert.equal(filter.resetPasswordExpires.$eq, snapshot.resetPasswordExpires);
+    if (activeDigest !== filter.resetPasswordOtp) return { modifiedCount: 0 };
+    activeDigest = update.$set.resetPasswordOtp;
+    change = update;
+    return { modifiedCount: 1 };
+  });
+
+  const req = { body: { email: 'reset-test@example.com', otp, newPassword } };
+  const responses = [makeRes(), makeRes()];
+  await Promise.all(responses.map((res) => authController.resetPassword(req, res)));
+  assert.deepEqual(responses.map(({ statusCode }) => statusCode).sort(), [200, 400]);
+  assert.equal(activeDigest, null);
+  assert.equal(change.$inc.tokenVersion, 1);
+  assert.equal(await bcrypt.compare(newPassword, change.$set.password), true);
+});
+
+test('rankings select no email or phone fields even for ward officers', async (t) => {
+  const select = t.mock.fn(async () => []);
+  t.mock.method(User, 'find', () => ({ sort: () => ({ limit: () => ({ select }) }) }));
+  const res = makeRes();
+  await userController.getLeaderboard({ user: { role: 'admin', authorityId: 'ward-a' } }, res);
+  assert.deepEqual(res.body.leaderboard, []);
+  assert.deepEqual(select.mock.calls[0].arguments[0].split(' '), ['name', 'isPhoneVerified', 'isEmailVerified', 'points', 'badges']);
+});
+
+test('ticket details keep citizen contact fields scoped to the assigned ward staff', async (t) => {
+  const report = {
+    _id: 'ticket-a',
+    authorityId: { _id: 'ward-a' },
+    reporterId: { _id: 'resident-a', name: 'Resident', email: 'resident@example.com', phone: '5550100', fcmToken: 'sample-private-token' },
+  };
+  t.mock.method(Report, 'findById', () => ({ populate() { return this; }, then(resolve) { resolve(report); } }));
+  const citizen = makeRes();
+  await reportController.getReportById({ params: { id: report._id }, user: { _id: 'resident-b', role: 'citizen' } }, citizen);
+  assert.equal(citizen.statusCode, 200);
+  assert.equal(citizen.body.report.reporterId.name, 'Resident');
+  for (const field of ['email', 'phone', 'fcmToken']) assert.equal(field in citizen.body.report.reporterId, false);
+
+  const otherWard = makeRes();
+  await reportController.getReportById({ params: { id: report._id }, user: { role: 'admin', authorityId: { _id: 'ward-b' } } }, otherWard);
+  assert.equal(otherWard.statusCode, 403);
+  assert.equal('report' in otherWard.body, false);
+
+  const assignedWard = makeRes();
+  await reportController.getReportById({ params: { id: report._id }, user: { role: 'admin', authorityId: { _id: 'ward-a' } } }, assignedWard);
+  assert.equal(assignedWard.statusCode, 200);
+  assert.equal(assignedWard.body.report.reporterId.email, 'resident@example.com');
+});
+
 test('escapeRegex neutralizes ReDoS / invalid regex metacharacters', () => {
   const evil = 'admin([.*+?^${}()|[]\\';
   const escaped = userController.escapeRegex(evil);
@@ -214,6 +293,62 @@ test('routingService prefers matching department and smaller zone area when poly
   const picked = await findAuthorityForLocation(0.5, 0.5, 'pothole');
   Authority.find = origFind;
   assert.equal(picked._id, 'z-small-roads');
+});
+
+test('routing uses General intake or manual review when the requested department has no coverage', async (t) => {
+  const water = { _id: 'water', department: 'Water' };
+  const general = { _id: 'general', department: 'General' };
+  let matches = [water, general];
+  t.mock.method(Authority, 'find', () => ({ lean: async () => matches }));
+
+  assert.deepEqual(await resolveAuthorityForLocation(0.5, 0.5, 'pothole'), {
+    authority: general, department: 'Roads', reason: 'general_fallback',
+  });
+  matches = [water];
+  assert.deepEqual(await resolveAuthorityForLocation(0.5, 0.5, 'pothole'), {
+    authority: null, department: 'Roads', reason: 'no_department',
+  });
+  matches = [];
+  assert.deepEqual(await resolveAuthorityForLocation(0.5, 0.5, 'pothole'), {
+    authority: null, department: 'Roads', reason: 'outside_coverage',
+  });
+});
+
+test('duplicate lookup stays in the selected queue, including the unassigned queue', async () => {
+  const reportModel = { findOne: async (query) => query };
+  for (const authorityId of ['ward-a-roads', null]) {
+    const query = await findDuplicateReport(reportModel, 73.8, 18.5, 'pothole', 50, authorityId);
+    assert.equal(query.authorityId, authorityId);
+    assert.equal(query.location.$near.$maxDistance, 50);
+  }
+});
+
+test('queue notifications reach every active officer and escalate an unstaffed queue', async (t) => {
+  const previousEnv = process.env.NODE_ENV;
+  process.env.NODE_ENV = 'production';
+  t.after(() => { process.env.NODE_ENV = previousEnv; });
+  const authority = { _id: 'roads', name: 'Ward A Roads' };
+  const report = { _id: 'ticket', category: 'pothole', description: 'Hole in the road' };
+  const officers = Array.from({ length: 30 }, (_, index) => ({ _id: `officer-${index}` }));
+  let staffed = true;
+  const emitted = [];
+  const io = { to: (room) => ({ emit: (event) => emitted.push([room, event]) }) };
+  t.mock.method(User, 'find', (query) => {
+    assert.equal(query.role, 'admin');
+    assert.deepEqual(query.isSuspended, { $ne: true });
+    if (query.authorityId !== null) assert.equal(query.authorityId, authority._id);
+    const recipients = query.authorityId === null ? [{ _id: 'citywide' }] : staffed ? officers : [];
+    return { select: () => ({ lean: async () => recipients }) };
+  });
+  const insert = t.mock.method(Notification, 'insertMany', async (rows) => rows);
+
+  await notifyOfficersNewReport({ io, report, authority });
+  assert.deepEqual(insert.mock.calls[0].arguments[0].map((row) => row.userId), officers.map((officer) => officer._id));
+  assert.equal(emitted.length, officers.length);
+  staffed = false;
+  await notifyOfficersNewReport({ io, report, authority });
+  assert.equal(insert.mock.calls[1].arguments[0][0].title, 'Unstaffed queue: Ward A Roads');
+  assert.deepEqual(emitted.at(-1), ['user:citywide', 'notification:new']);
 });
 
 test('sanitizeReportForPublic strips flags, raw upvotes IDs, and staff actor IDs', () => {

@@ -31,40 +31,45 @@ const computePolygonArea = (rings) => {
 
 /**
  * Find the best matching municipal authority whose boundary contains the given point.
- * Evaluates all intersecting polygons, prefers the category's department (or General),
- * and breaks ties by picking the smallest-area boundary.
+ * A category can use its matching department or a General intake zone.
+ * An unrelated department leaves the report for manual routing.
  */
-exports.findAuthorityForLocation = async (lng, lat, category = null) => {
+const resolveAuthorityForLocation = async (lng, lat, category = null) => {
   const point = { type: 'Point', coordinates: [lng, lat] };
+  const department = category ? (Object.hasOwn(CATEGORY_DEPARTMENT, category) ? CATEGORY_DEPARTMENT[category] : 'General') : null;
   const matches = await Authority.find({
     boundary: { $geoIntersects: { $geometry: point } },
   }).lean();
 
-  if (!matches || matches.length === 0) return null;
-  if (matches.length === 1) return matches[0];
+  if (!matches?.length) return { authority: null, department, reason: 'outside_coverage' };
 
-  const expectedDept = category ? CATEGORY_DEPARTMENT[category] || 'General' : null;
+  const ranked = matches
+    .filter((entry) => !department || entry.department === department || entry.department === 'General')
+    .sort((a, b) => {
+      if (department && a.department !== b.department) return a.department === department ? -1 : 1;
+      return computePolygonArea(a.boundary?.coordinates) - computePolygonArea(b.boundary?.coordinates)
+        || String(a._id).localeCompare(String(b._id));
+    });
 
-  const ranked = matches.sort((a, b) => {
-    if (expectedDept) {
-      const rankDept = (dept) =>
-        dept === expectedDept ? 0 : dept === 'General' ? 1 : 2;
-      const diff = rankDept(a.department) - rankDept(b.department);
-      if (diff !== 0) return diff;
-    }
-    return computePolygonArea(a.boundary?.coordinates) - computePolygonArea(b.boundary?.coordinates);
-  });
-
-  return ranked[0];
+  const authority = ranked[0] || null;
+  const reason = !authority ? 'no_department'
+    : !department ? 'location'
+    : authority.department === department ? 'matched_department' : 'general_fallback';
+  return { authority, department, reason };
 };
+
+exports.resolveAuthorityForLocation = resolveAuthorityForLocation;
+exports.findAuthorityForLocation = async (lng, lat, category) =>
+  (await resolveAuthorityForLocation(lng, lat, category)).authority;
 
 /**
  * Check for an existing active duplicate report of the same category within `radiusMeters`.
  * Default radius increased to 50m to account for urban GPS drift.
  */
-exports.findDuplicateReport = async (Report, lng, lat, category, radiusMeters = 50) => {
+exports.findDuplicateReport = async (Report, lng, lat, category, radiusMeters = 50, authorityId) => {
   return Report.findOne({
     category,
+    ...(authorityId !== undefined && { authorityId }),
     status: { $in: ['submitted', 'assigned', 'in_progress'] },
     location: {
       $near: {

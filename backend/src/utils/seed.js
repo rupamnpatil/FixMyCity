@@ -30,6 +30,10 @@ const assertSeedSafe = () => {
 
 const seed = async () => {
   assertSeedSafe();
+  const { SEED_ADMIN_PASSWORD: adminPassword, SEED_OFFICER_PASSWORD: officerPassword, SEED_CITIZEN_PASSWORD: citizenPassword } = process.env;
+  if ([adminPassword, officerPassword, citizenPassword].some((password) => !password || password.length < 12 || Buffer.byteLength(password, 'utf8') > 72)) {
+    throw new Error('Set all three SEED_*_PASSWORD variables to custom passwords of at least 12 characters and at most 72 UTF-8 bytes.');
+  }
   await mongoose.connect(process.env.MONGO_URI);
   console.log('Connected to DB for dev seeding...');
 
@@ -39,14 +43,6 @@ const seed = async () => {
     Report.deleteMany({}),
     Announcement.deleteMany({}),
   ]);
-
-  const adminPassword = process.env.SEED_ADMIN_PASSWORD || 'CivicAdmin@2026';
-  const officerPassword = process.env.SEED_OFFICER_PASSWORD || 'Officer@2026';
-  const citizenPassword = process.env.SEED_CITIZEN_PASSWORD || 'Citizen@2026';
-
-  if (adminPassword.length < 8 || officerPassword.length < 8 || citizenPassword.length < 8) {
-    throw new Error('Seed passwords must be at least 8 characters long.');
-  }
 
   // Non-overlapping wards partitioned cleanly across Palghar & Mumbai districts
   const zoneDefinitions = [
@@ -223,7 +219,7 @@ const seed = async () => {
   });
 
   console.log('✅ Dev database seeded cleanly.');
-  console.log(`   Admin: admin@civic.com / ${adminPassword}`);
+  console.log('   Admin login: admin@civic.com');
   await mongoose.disconnect();
   process.exit(0);
 };

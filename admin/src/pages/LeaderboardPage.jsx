@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Trophy, Award, Phone, CheckCircle2 } from 'lucide-react';
+import { Trophy, Award, CheckCircle2 } from 'lucide-react';
 import client from '../api/client';
 import SkeletonList from '../components/SkeletonList';
 import { motion, useReducedMotion } from 'framer-motion';
@@ -130,17 +130,6 @@ export default function LeaderboardPage() {
                             <span className="inline-flex items-center gap-0.5 text-[9px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 px-1.5 py-0.5 rounded-full">
                               <CheckCircle2 className="w-2.5 h-2.5" /> Verified
                             </span>
-                          )}
-                        </div>
-                        <div className="flex items-center gap-2 mt-0.5 text-[11px] text-slate-500">
-                          {u.email && <span className="font-mono">{u.email}</span>}
-                          {u.phone && (
-                            <a
-                              href={`tel:${u.phone}`}
-                              className="inline-flex items-center gap-1 text-[#0F766E] hover:underline font-semibold"
-                            >
-                              <Phone className="w-3 h-3" /> {u.phone}
-                            </a>
                           )}
                         </div>
                         {u.badges?.length > 0 && (

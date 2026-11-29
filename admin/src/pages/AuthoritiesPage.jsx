@@ -1,4 +1,5 @@
-import React, { useEffect, useState, useMemo } from 'react';
+import React, { useEffect, useState, useMemo, useRef } from 'react';
+import { Link } from 'react-router-dom';
 import {
   MapContainer,
   TileLayer,
@@ -92,7 +93,9 @@ export default function AuthoritiesPage() {
   const [testLng, setTestLng] = useState('');
   const [testCategory, setTestCategory] = useState('pothole');
   const [testPick, setTestPick] = useState(false);
-  const [locateResult, setLocateResult] = useState(null);
+  const [routeTest, setRouteTest] = useState(null);
+  const [testingRoute, setTestingRoute] = useState(false);
+  const routeTestRequest = useRef(null);
 
   // Place search geocoder
   const [placeQuery, setPlaceQuery] = useState('');
@@ -112,6 +115,7 @@ export default function AuthoritiesPage() {
 
   useEffect(() => {
     fetchAuthorities();
+    return () => routeTestRequest.current?.abort();
   }, []);
 
   const resetForm = () => {
@@ -193,17 +197,27 @@ export default function AuthoritiesPage() {
 
   const locate = async (lat, lng) => {
     if (lat === '' || lng === '') return;
+    routeTestRequest.current?.abort();
+    const controller = new AbortController();
+    routeTestRequest.current = controller;
+    setTestingRoute(true);
+    setRouteTest(null);
     try {
       const res = await client.get('/authorities/locate', {
         params: { lat, lng, category: testCategory },
+        signal: controller.signal,
       });
-      setLocateResult(res.data.authority || { none: true });
+      if (controller.signal.aborted) return;
+      setRouteTest({ ...res.data, lat, lng, category: testCategory });
       if (res.data.authority) setSelectedId(res.data.authority._id);
     } catch (err) {
-      showToast(err.response?.data?.message || 'Lookup failed', 'error');
+      if (!controller.signal.aborted) showToast(err.response?.data?.message || 'Lookup failed', 'error');
+    } finally {
+      if (!controller.signal.aborted) setTestingRoute(false);
     }
   };
   const handleLocateTest = (e) => { e.preventDefault(); void locate(testLat, testLng); };
+  const locateResult = routeTest?.category === testCategory && routeTest.lat === testLat && routeTest.lng === testLng ? routeTest : null;
 
   const handlePlaceSearch = async (e) => {
     e.preventDefault();
@@ -250,6 +264,7 @@ export default function AuthoritiesPage() {
     <div className="flex h-full flex-col overflow-y-auto lg:flex-row lg:overflow-hidden">
       <aside className="w-full shrink-0 space-y-4 border-b border-[#dce4f2] bg-white p-4 lg:w-[400px] lg:overflow-y-auto lg:border-r lg:border-b-0">
         <h1 className="civic-page-heading">Wards and authorities</h1>
+        <p className="civic-subtitle text-sm">Create a service area for each ward department, then assign officers to its queue.</p>
         <form
           onSubmit={handleSave}
           className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3"
@@ -507,31 +522,15 @@ export default function AuthoritiesPage() {
               </select>
               <button
                 type="submit"
-                className="bg-[#0F766E] hover:bg-[#0D655E] text-white text-xs font-bold px-3 py-1 rounded-lg transition cursor-pointer"
+                disabled={testingRoute}
+                className="bg-[#0F766E] hover:bg-[#0D655E] text-white text-xs font-bold px-3 py-1 rounded-lg transition cursor-pointer disabled:opacity-60"
               >
-                Check Ward
+                {testingRoute ? 'Checking…' : 'Check Ward'}
               </button>
               <button type="button" aria-pressed={testPick} onClick={() => setTestPick((value) => !value)} className="rounded-lg border border-blue-200 px-2.5 py-1 text-sm font-bold text-blue-800">
                 {testPick ? 'Choose a point on the map' : 'Pick test point'}
               </button>
             </form>
-            {locateResult && (
-              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-700">
-                {locateResult.none ? (
-                  <>
-                    <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />
-                    <span>Outside all boundaries (Manual Queue)</span>
-                  </>
-                ) : (
-                  <>
-                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                    <span>
-                      Routes to: {locateResult.name} ({locateResult.department})
-                    </span>
-                  </>
-                )}
-              </span>
-            )}
           </div>
 
           <form onSubmit={handlePlaceSearch} className="flex items-center gap-1.5">
@@ -554,6 +553,37 @@ export default function AuthoritiesPage() {
             </button>
           </form>
         </div>
+
+        {locateResult && (
+          <div role="status" className="flex items-start gap-2 border-b border-slate-200 bg-slate-50 px-4 py-2.5 text-sm text-slate-700">
+            {locateResult.authority ? (
+              <>
+                <CheckCircle2 size={17} className="mt-0.5 shrink-0 text-emerald-700" aria-hidden="true" />
+                <div>
+                  <p className="font-bold">{locateResult.authority.name} ({locateResult.authority.department})</p>
+                  {locateResult.routing?.reason === 'general_fallback' && (
+                    <p>General intake will receive this report because there is no {locateResult.routing.department} coverage here.</p>
+                  )}
+                  {locateResult.routing?.activeOfficers === 0 ? (
+                    <p className="text-amber-900">No active officers. Super admins receive the alert. <Link to="/admin/super/users" className="font-bold underline">Assign officers</Link></p>
+                  ) : Number.isInteger(locateResult.routing?.activeOfficers) && (
+                    <p>{locateResult.routing.activeOfficers} active {locateResult.routing.activeOfficers === 1 ? 'officer' : 'officers'} on this queue</p>
+                  )}
+                </div>
+              </>
+            ) : (
+              <>
+                <AlertTriangle size={17} className="mt-0.5 shrink-0 text-amber-700" aria-hidden="true" />
+                <div>
+                  <p className="font-bold">Super-admin manual queue</p>
+                  <p>{locateResult.routing?.reason === 'no_department'
+                    ? `There is no ${locateResult.routing.department} or General coverage at this point.`
+                    : 'This point is outside the configured service areas.'}</p>
+                </div>
+              </>
+            )}
+          </div>
+        )}
 
         <div className="flex-1 relative">
           <MapContainer
