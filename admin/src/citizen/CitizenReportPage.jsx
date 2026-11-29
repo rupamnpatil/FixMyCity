@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate, Link, useSearchParams } from 'react-router-dom';
 import {
-  Camera,
   CircleCheck,
   Crosshair,
   ImagePlus,
@@ -21,30 +20,20 @@ import { useLanguage } from '../context/LanguageContext';
 import { useToast } from '../context/ToastContext';
 import { CATEGORIES, isReportCategory, readReportPosition } from '../utils/civicConstants';
 import { issueLocationIcon } from '../utils/issueLocationIcon';
+import { makeEvidenceJpeg } from '../utils/evidencePhoto';
+import ReportCamera from '../components/ReportCamera';
 
 const defaultMapCenter = demoMode ? [18.5099, 73.8081] : [19.6967, 72.765];
 const MAX_PHOTO_BYTES = 5 * 1024 * 1024;
 
-/**
- * Compress phone camera images client-side via <canvas> (max 1600px) so 5-10 MB
- * uploads shrink under ~400 KB and respect backend 5 MB limits reliably.
- */
 const compressImageFile = async (file) => {
   const url = URL.createObjectURL(file);
   try {
     const img = new Image();
     img.src = url;
     await img.decode();
-    const scale = Math.min(1, 1600 / Math.max(img.naturalWidth, img.naturalHeight));
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
-    canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
-    const context = canvas.getContext('2d');
-    if (!context) return file;
-    context.drawImage(img, 0, 0, canvas.width, canvas.height);
-    const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.82));
-    if (!blob) return file;
-    return new File([blob], `${file.name.replace(/\.\w+$/, '')}.jpg`, { type: 'image/jpeg' });
+    const jpeg = await makeEvidenceJpeg(img, img.naturalWidth, img.naturalHeight, `${file.name.replace(/\.\w+$/, '')}.jpg`);
+    return jpeg || file;
   } catch {
     return file;
   } finally {
@@ -223,6 +212,16 @@ export default function CitizenReportPage() {
     }
   };
 
+  const acceptPhoto = (file, sourceSize = file.size) => {
+    if (file.size > MAX_PHOTO_BYTES) {
+      setPhotoError('reportForm.photoTooLarge');
+      return;
+    }
+    setPhotoError('');
+    setPhotoFile(file);
+    setOriginalSize(sourceSize);
+  };
+
   const handlePhotoSelect = async (e) => {
     const file = e.currentTarget.files?.[0];
     if (!file) return;
@@ -231,12 +230,7 @@ export default function CitizenReportPage() {
     setPreparingPhoto(true);
     try {
       const compressed = await compressImageFile(file);
-      if (compressed.size > MAX_PHOTO_BYTES) {
-        setPhotoError('reportForm.photoTooLarge');
-        return;
-      }
-      setPhotoFile(compressed);
-      setOriginalSize(file.size);
+      acceptPhoto(compressed, file.size);
     } catch {
       setPhotoError('reportForm.photoError');
     } finally {
@@ -375,18 +369,7 @@ export default function CitizenReportPage() {
             className="absolute inset-0 z-10 size-full cursor-pointer opacity-0 disabled:cursor-wait"
           />
         </label>
-        <label className="relative inline-flex min-h-11 cursor-pointer items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 text-sm font-semibold text-slate-700 hover:bg-slate-50 focus-within:ring-2 focus-within:ring-emerald-700">
-          <Camera size={17} aria-hidden="true" /> {t('reportForm.takePhoto')}
-          <input
-            type="file"
-            aria-label={t('reportForm.takePhoto')}
-            accept="image/*"
-            capture="environment"
-            onChange={handlePhotoSelect}
-            disabled={preparingPhoto || submitting}
-            className="absolute inset-0 z-10 size-full cursor-pointer opacity-0 disabled:cursor-wait"
-          />
-        </label>
+        <ReportCamera disabled={preparingPhoto || submitting} onCapture={acceptPhoto} />
         {preparingPhoto && <p role="status" className="text-sm text-slate-600">{t('reportForm.preparingPhoto')}</p>}
         {!preparingPhoto && photoFile && <p role="status" className="break-words text-sm text-slate-600">
           {t('reportForm.photoReady')}{!previewUrl && ` · ${photoFile.name}`} · {t('reportForm.photoSize')

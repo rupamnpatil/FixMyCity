@@ -16,6 +16,7 @@ test('demo completes resident-to-officer workflow and isolates super-admin route
     browser = await chromium.launch({
       channel: process.env.FIXMYCITY_TEST_BROWSER || 'chrome',
       headless: true,
+      args: ['--use-fake-device-for-media-stream'],
     });
     const page = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true, reducedMotion: 'reduce' });
     const errors = [];
@@ -192,16 +193,38 @@ test('demo completes resident-to-officer workflow and isolates super-admin route
     assert.equal(await reportAddress.inputValue(), 'Karve Road, Kothrud');
     await page.goto(`${base}/app/report?lat=18.5121`);
     await page.getByText('No location selected', { exact: true }).waitFor();
-    const cameraPicker = page.getByLabel('Open camera', { exact: true });
     const galleryPicker = page.getByLabel('Choose photo', { exact: true });
-    assert.equal(await cameraPicker.getAttribute('capture'), 'environment');
     assert.equal(await galleryPicker.getAttribute('capture'), null);
-    const [camera] = await Promise.all([page.waitForEvent('filechooser'), cameraPicker.tap()]);
-    await camera.setFiles([]);
     const [gallery] = await Promise.all([page.waitForEvent('filechooser'), galleryPicker.tap()]);
     await gallery.setFiles(fileURLToPath(new URL('../public/demo/road-before.webp', import.meta.url)));
     await page.getByText(/Image ready/).waitFor();
-    await page.getByAltText('Evidence photo preview').evaluate((image) => image.decode());
+    const evidencePreview = page.getByAltText('Evidence photo preview');
+    await evidencePreview.evaluate((image) => image.decode());
+    const galleryPreview = await evidencePreview.getAttribute('src');
+
+    const openCamera = page.getByRole('button', { name: 'Open camera', exact: true });
+    const cameraDialog = page.getByRole('dialog', { name: 'Report camera' });
+    await page.evaluate(() => {
+      const media = navigator.mediaDevices;
+      const getUserMedia = media.getUserMedia;
+      media.getUserMedia = async () => {
+        media.getUserMedia = getUserMedia;
+        throw new DOMException('Camera access denied', 'NotAllowedError');
+      };
+    });
+    await openCamera.tap();
+    await page.getByRole('alert').getByText(/Camera access is blocked/).waitFor();
+    assert.equal(await evidencePreview.getAttribute('src'), galleryPreview);
+    await page.context().grantPermissions(['geolocation', 'camera'], { origin: base });
+    await openCamera.tap();
+    await page.waitForFunction(() => document.querySelector('dialog video')?.srcObject != null);
+    const videoStream = await cameraDialog.locator('video').evaluateHandle((video) => video.srcObject);
+    await cameraDialog.getByRole('button', { name: 'Take photo', exact: true }).tap();
+    await cameraDialog.waitFor({ state: 'hidden' });
+    assert.deepEqual(await videoStream.evaluate((stream) => stream.getTracks().map((track) => [track.kind, track.readyState])), [['video', 'ended']]);
+    await videoStream.dispose();
+    await page.waitForFunction((previous) => document.querySelector('.civic-report-photo img')?.src !== previous, galleryPreview);
+    await evidencePreview.evaluate((image) => image.decode());
     await page.locator('textarea').fill('Demo pothole beside the community park gate');
     const submitReport = page.getByRole('button', { name: /Submit Grievance Report/ });
     await submitReport.click();
