@@ -1,10 +1,12 @@
 import { useId } from 'react';
+import { useLanguage } from '../context/LanguageContext';
 
 export function OtpInput({ value, onChange }: { value: string; onChange: (value: string) => void }) {
   const id = useId();
+  const { t } = useLanguage();
   return (
     <div>
-      <label htmlFor={id} className="mb-2 block text-sm font-semibold text-slate-700">Six-digit verification code</label>
+      <label htmlFor={id} className="mb-2 block text-sm font-semibold text-slate-700">{t('authUI.code')}</label>
       <div className="relative">
         <input id={id} type="text" inputMode="numeric" autoComplete="one-time-code"
           pattern="[0-9]{6}" maxLength={6} required value={value} onChange={(event) => onChange(event.target.value.replace(/\D/g, '').slice(0, 6))}

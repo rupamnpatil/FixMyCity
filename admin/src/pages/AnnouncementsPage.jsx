@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Megaphone, Send, Trash2, Radio, Clock, Zap, Building2 } from 'lucide-react';
 import client from '../api/client';
+import { useLanguage } from '../context/LanguageContext';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import useSocket from '../hooks/useSocket';
@@ -31,6 +32,7 @@ const TEMPLATES = [
 ];
 
 export default function AnnouncementsPage() {
+  const { t, locale } = useLanguage();
   const { user } = useAuth();
   const { showToast, confirm } = useToast();
   const userWardId = user?.authorityId?._id || user?.authorityId || '';
@@ -119,7 +121,7 @@ export default function AnnouncementsPage() {
 
   return (
     <div className="h-full overflow-y-auto p-4 sm:p-6">
-      <h1 className="civic-page-heading mx-auto mb-5 max-w-5xl">Public advisories</h1>
+      <h1 className="civic-page-heading mx-auto mb-5 max-w-5xl">{t('citizenUI.alertsTitle')}</h1>
       <div className="max-w-5xl mx-auto grid grid-cols-1 lg:grid-cols-12 gap-5">
         <div className="lg:col-span-5 space-y-4">
           <div className="civic-panel p-4">
@@ -152,7 +154,7 @@ export default function AnnouncementsPage() {
             <div className="flex items-center justify-between pb-3 border-b border-slate-100">
               <h2 className="text-xs font-extrabold text-[#0B1F3A] uppercase tracking-wider flex items-center gap-2">
                 <Megaphone className="w-4 h-4 text-[#0F766E]" />
-                <span>Publish Public Advisory</span>
+                <span>{t('staff.publish')}</span>
               </h2>
             </div>
 
@@ -293,7 +295,7 @@ export default function AnnouncementsPage() {
                         </span>
                       </div>
                       <span className="text-[11px] text-slate-400 font-medium tabular-nums shrink-0">
-                        {new Date(a.createdAt).toLocaleString('en-IN', {
+                        {new Date(a.createdAt).toLocaleString(locale, {
                           day: 'numeric',
                           month: 'short',
                           hour: '2-digit',

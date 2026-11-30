@@ -51,17 +51,25 @@ const anonymizeUserReportsAndInteractions = async (userId) => {
 };
 
 exports.getMyStats = async (req, res) => {
-  const data = await refreshUserBadges(req.user._id);
-
-  const reports = await Report.find({ reporterId: req.user._id })
-    .sort('-createdAt')
-    .limit(5);
+  const userId = req.user._id;
+  const [data, reports, votesGiven, photoCounts] = await Promise.all([
+    refreshUserBadges(userId),
+    Report.find({ reporterId: userId }).sort('-createdAt').limit(5),
+    Report.countDocuments({ upvotes: userId }),
+    Report.aggregate([
+      { $match: { 'corroborations.userId': userId } },
+      { $unwind: '$corroborations' },
+      { $match: { 'corroborations.userId': userId } },
+      { $count: 'total' },
+    ]),
+  ]);
+  if (!data) return res.status(404).json({ success: false, message: 'Account not found.' });
 
   res.json({
     success: true,
     points: data.points,
     badges: data.badges,
-    stats: data.stats,
+    stats: { ...data.stats, votesGiven, photosAdded: photoCounts[0]?.total ?? 0 },
     allBadges: BADGE_RULES.map((b) => ({ id: b.id, label: b.label })),
     recentReports: reports.map((report) => sanitizeReportForPublic(report, req.user._id)),
   });

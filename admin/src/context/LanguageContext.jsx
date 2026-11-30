@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import { WEB_TRANSLATIONS, LANGUAGES } from '../i18n/translations';
+import { INTERFACE_TRANSLATIONS } from '../i18n/interfaceTranslations';
 
 const LanguageContext = createContext();
 
@@ -16,27 +17,25 @@ export const LanguageProvider = ({ children }) => {
     setLangState(code);
   };
 
-  const t = (key) => {
-    const parts = key.split('.');
-    let node = WEB_TRANSLATIONS[lang] || WEB_TRANSLATIONS.en;
-    for (const part of parts) {
-      node = node?.[part];
-    }
-    if (typeof node === 'string') return node;
-
-    let fallback = WEB_TRANSLATIONS.en;
-    for (const part of parts) {
-      fallback = fallback?.[part];
-    }
-    return typeof fallback === 'string' ? fallback : key;
+  const t = (key, values) => {
+    const lookup = (dictionary) => key.split('.').reduce((node, part) => node?.[part], dictionary);
+    const message = lookup(INTERFACE_TRANSLATIONS[lang]) ?? lookup(WEB_TRANSLATIONS[lang])
+      ?? lookup(INTERFACE_TRANSLATIONS.en) ?? lookup(WEB_TRANSLATIONS.en);
+    const text = typeof message === 'string' ? message : key;
+    return values ? text.replace(/\{(\w+)\}/g, (token, name) => values[name] ?? token) : text;
   };
 
   const getCategoryLabel = (catId) => t(`categories.${catId}`);
   const getStatusLabel = (statusId) => t(`status.${statusId}`);
+  const getDepartmentLabel = (department) => {
+    const key = `staff.${department?.toLowerCase()}`;
+    const translated = t(key);
+    return key === translated ? department : translated;
+  };
 
   return (
     <LanguageContext.Provider
-      value={{ lang, setLanguage, t, getCategoryLabel, getStatusLabel, languages: LANGUAGES }}
+      value={{ lang, locale: `${lang}-IN`, setLanguage, t, getCategoryLabel, getStatusLabel, getDepartmentLabel, languages: LANGUAGES }}
     >
       {children}
     </LanguageContext.Provider>

@@ -1,7 +1,9 @@
 import { useRef } from 'react';
 import { Search, X } from 'lucide-react';
+import { useLanguage } from '../context/LanguageContext';
 
 export default function SearchField({ label, placeholder = label, value, onChange, onSubmit, inputRef, maxLength = 100 }) {
+  const { t } = useLanguage();
   const localInput = useRef(null);
   const input = inputRef ?? localInput;
   return (
@@ -24,7 +26,7 @@ export default function SearchField({ label, placeholder = label, value, onChang
         className="h-11 w-full min-w-0 rounded-xl border border-slate-300 bg-white pl-10 pr-12 text-base text-slate-900 placeholder:text-slate-500 focus-visible:ring-2 focus-visible:ring-emerald-700 [&::-webkit-search-cancel-button]:hidden"
       />
       {value && (
-        <button type="button" aria-label="Clear search" onClick={() => {
+        <button type="button" aria-label={t('common.clearSearch')} onClick={() => {
           onChange('');
           input.current?.focus();
         }}

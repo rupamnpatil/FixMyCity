@@ -3,12 +3,15 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { ShieldCheck, ArrowRight, UserPlus } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
+import { useLanguage } from '../context/LanguageContext';
+import LanguageSelect from '../components/LanguageSelect';
 import { isReportCategory } from '../utils/civicConstants';
 import Turnstile, { turnstileSiteKey } from '../components/Turnstile';
 
 export default function SignupPage() {
   const { register } = useAuth();
   const { showToast } = useToast();
+  const { t } = useLanguage();
   const navigate = useNavigate();
   const { state, search } = useLocation();
   const category = new URLSearchParams(search).get('category');
@@ -29,12 +32,12 @@ export default function SignupPage() {
     e.preventDefault();
     setError('');
     if (password.length < 8) {
-      return setError('Password must be at least 8 characters long.');
+      return setError(t('authUI.shortPassword'));
     }
     if (password !== confirmPass) {
-      return setError('Passwords do not match.');
+      return setError(t('authUI.noMatch'));
     }
-    if (turnstileSiteKey && !turnstileToken) return setError('Complete the verification before creating your account.');
+    if (turnstileSiteKey && !turnstileToken) return setError(t('authUI.human'));
     setLoading(true);
     try {
       await register({
@@ -44,10 +47,10 @@ export default function SignupPage() {
         password,
         cfTurnstileToken: turnstileToken || undefined,
       });
-      showToast('Account created. Verify a contact method to submit reports.', 'success');
+      showToast(t('authUI.accountCreated'), 'success');
       navigate('/verify-otp', { replace: true, state: nextState });
     } catch (err) {
-      setError(err.response?.data?.message || err.message || 'Unable to register');
+      setError(err.response?.data?.message || err.message || t('authUI.signupError'));
       if (turnstileSiteKey) { setTurnstileToken(''); setWidgetKey((key) => key + 1); }
     } finally {
       setLoading(false);
@@ -63,14 +66,15 @@ export default function SignupPage() {
             <ShieldCheck className="w-5 h-5 text-amber-400" />
           </div>
           <div>
-            <h1 className="text-xl font-extrabold tracking-tight sm:text-2xl">Citizen Registration</h1>
+            <h1 className="text-xl font-extrabold tracking-tight sm:text-2xl">{t('authUI.signup')}</h1>
             <p className="mt-1 text-sm text-indigo-100">
-              Create your verified account to report &amp; track issues
+              {t('authUI.signupIntro')}
             </p>
           </div>
         </div>
 
         <form onSubmit={handleSubmit} className="p-6 space-y-4">
+          <div className="flex justify-end"><LanguageSelect /></div>
           {error && (
             <div className="bg-rose-50 border border-rose-200 text-rose-700 text-xs font-bold px-3.5 py-2.5 rounded-xl">
               {error}
@@ -79,21 +83,21 @@ export default function SignupPage() {
 
           <div>
             <label className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500 block mb-1">
-              Full Name
+              {t('authUI.name')}
             </label>
             <input
               type="text"
               required
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="e.g. Aarav Sharma"
+              placeholder={t('authUI.name')}
               className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-[#0B1F3A]"
             />
           </div>
 
           <div>
             <label className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500 block mb-1">
-              Email Address
+              {t('authUI.email')}
             </label>
             <input
               type="email"
@@ -107,13 +111,13 @@ export default function SignupPage() {
 
           <div>
             <label className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500 block mb-1">
-              Mobile Number (Optional)
+              {t('authUI.phoneOptional')}
             </label>
             <input
               type="tel"
               value={phone}
               onChange={(e) => setPhone(e.target.value)}
-              placeholder="10-digit mobile number"
+              placeholder={t('authUI.phonePlaceholder')}
               className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-[#0B1F3A]"
             />
           </div>
@@ -121,7 +125,7 @@ export default function SignupPage() {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500 block mb-1">
-                Password (min 8)
+                {t('authUI.passwordMin')}
               </label>
               <input
                 type="password"
@@ -135,7 +139,7 @@ export default function SignupPage() {
             </div>
             <div>
               <label className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500 block mb-1">
-                Confirm Password
+                {t('authUI.confirmPassword')}
               </label>
               <input
                 type="password"
@@ -150,7 +154,7 @@ export default function SignupPage() {
           </div>
           {password && (
             <div className="space-y-1 text-sm text-slate-600">
-              <label htmlFor="signup-strength">Password strength: {['Too short', 'Basic', 'Fair', 'Good', 'Strong'][strength]}</label>
+              <label htmlFor="signup-strength">{t('authUI.strength', { strength: t(`authUI.s${strength}`) })}</label>
               <meter id="signup-strength" min={0} max={4} low={1} high={3} optimum={4} value={strength} className="block h-2 w-full" />
             </div>
           )}
@@ -162,16 +166,16 @@ export default function SignupPage() {
             className="civic-button civic-button--primary w-full disabled:opacity-50"
           >
             <UserPlus className="w-4 h-4" />
-            <span>{loading ? 'Creating Account...' : 'Create Citizen Account'}</span>
+            <span>{loading ? t('authUI.creating') : t('authUI.create')}</span>
             <ArrowRight className="w-4 h-4" />
           </button>
 
           <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-xs font-bold text-slate-600">
             <Link to="/login" state={nextState} className="text-[#0F766E] hover:underline">
-              Already have an account? Sign In
+              {t('authUI.haveAccount')}
             </Link>
             <Link to="/" className="hover:text-[#0B1F3A]">
-              Home
+              {t('authUI.home')}
             </Link>
           </div>
         </form>

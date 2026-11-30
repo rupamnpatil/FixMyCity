@@ -1,7 +1,7 @@
 /**
  * Computes human-readable age and SLA urgency tone for a grievance ticket.
  */
-export function getTicketAge(createdAt, status) {
+export function getTicketAge(createdAt, status, t) {
   if (!createdAt) return { label: '', tone: 'normal' };
   const diffMs = Math.max(0, Date.now() - new Date(createdAt).getTime());
   const mins = Math.floor(diffMs / 60000);
@@ -10,13 +10,13 @@ export function getTicketAge(createdAt, status) {
 
   const isClosed = status === 'resolved' || status === 'rejected';
 
-  let label = 'Just now';
+  let label = t('age.now');
   if (days >= 1) {
-    label = isClosed ? `${days}d` : days >= 3 ? `${days}d overdue` : `${days}d pending`;
+    label = t(isClosed ? 'age.days' : days >= 3 ? 'age.overdue' : 'age.pending', { count: days });
   } else if (hours >= 1) {
-    label = `${hours}h ago`;
+    label = t('age.hours', { count: hours });
   } else if (mins >= 1) {
-    label = `${mins}m ago`;
+    label = t('age.minutes', { count: mins });
   }
 
   let tone = 'normal';

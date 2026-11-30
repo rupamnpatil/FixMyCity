@@ -49,7 +49,7 @@ const PAGE_SIZE = 50;
 
 export default function DashboardPage() {
   const { user } = useAuth();
-  const { t, getCategoryLabel, getStatusLabel } = useLanguage();
+  const { t, locale, getCategoryLabel, getStatusLabel } = useLanguage();
   const { showToast, confirm } = useToast();
   const [searchParams, setSearchParams] = useSearchParams();
   const ticketParam = searchParams.get('ticket');
@@ -199,7 +199,7 @@ export default function DashboardPage() {
     client.get(`/reports/${encodeURIComponent(ticketParam)}`, { signal: controller.signal })
       .then(({ data }) => { if (!controller.signal.aborted && data.report) setSelected(data.report); })
       .catch((error) => {
-        if (!controller.signal.aborted) showToast(error.response?.data?.message || 'Could not open the report dossier.', 'error');
+        if (!controller.signal.aborted) showToast(error.response?.data?.message || 'Couldn’t open the report details.', 'error');
       });
     return () => controller.abort();
   }, [ticketParam, showToast]);
@@ -322,7 +322,7 @@ export default function DashboardPage() {
     }
     if (newStatus === 'resolved' && !proofFile) {
         showToast(
-          'Please attach a repair proof photo before marking this ticket Resolved.',
+          'Add a photo of the finished repair before marking the report resolved.',
           'error'
         );
         return;
@@ -403,8 +403,8 @@ export default function DashboardPage() {
   const handleDelete = async () => {
     if (!selected) return;
     const ok = await confirm({
-      title: 'Delete Grievance Record?',
-      message: 'Permanently delete this report and its uploaded evidence photos from the platform?',
+      title: 'Delete this report?',
+      message: 'This permanently deletes the report and its photos.',
       confirmLabel: 'Delete Permanently',
       danger: true,
     });
@@ -414,7 +414,7 @@ export default function DashboardPage() {
       await client.delete(`/reports/${selected._id}`);
       setReports((prev) => prev.filter((r) => r._id !== selected._id));
       selectTicket(null);
-      showToast('Grievance deleted permanently.', 'success');
+      showToast('Report deleted.', 'success');
     } catch (err) {
       showToast(err.response?.data?.message || 'Delete failed', 'error');
     }
@@ -548,14 +548,14 @@ export default function DashboardPage() {
     <div className="civic-queue flex h-full flex-col bg-[#f2f5fb]">
       <div className="atlas-desk-heading flex shrink-0 items-center justify-between gap-3 px-3 pt-3 sm:px-5 sm:pt-4">
         <h1 className="civic-page-heading">{t('nav.operations')}</h1>
-        {!loading && summaryCounts === null && <span role="status" className="text-xs text-slate-600">Ticket totals unavailable</span>}
+        {!loading && summaryCounts === null && <span role="status" className="text-xs text-slate-600">{t('staff.totalsError')}</span>}
       </div>
       {/* Compact Command Metric Filter Ribbon */}
       <div className="atlas-desk-band flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#dce4f2] px-3 py-2 sm:gap-3 sm:px-5">
         <div role="group" aria-label="Report status filters" className="flex max-w-full items-center gap-1.5 overflow-x-auto p-0.5">
           <FilterChip
             active={!filterStatus && !filterFlagged && !filterOverdue}
-            label="All Tickets"
+            label={t('staff.allTickets')}
             count={stats.total}
             onClick={() => {
               setFilterStatus('');
@@ -566,7 +566,7 @@ export default function DashboardPage() {
           />
           <FilterChip
             active={filterStatus === 'submitted'}
-            label="Submitted"
+            label={t('status.submitted')}
             count={stats.submitted}
             tone="amber"
             onClick={() => {
@@ -577,7 +577,7 @@ export default function DashboardPage() {
           />
           <FilterChip
             active={filterStatus === 'assigned'}
-            label="Assigned"
+            label={t('status.assigned')}
             count={stats.assigned}
             tone="blue"
             onClick={() => {
@@ -588,7 +588,7 @@ export default function DashboardPage() {
           />
           <FilterChip
             active={filterStatus === 'in_progress'}
-            label="In Progress"
+            label={t('status.in_progress')}
             count={stats.progress}
             tone="violet"
             onClick={() => {
@@ -599,7 +599,7 @@ export default function DashboardPage() {
           />
           <FilterChip
             active={filterStatus === 'resolved'}
-            label="Resolved"
+            label={t('status.resolved')}
             count={stats.resolved}
             tone="emerald"
             onClick={() => {
@@ -630,7 +630,7 @@ export default function DashboardPage() {
             }`}
           >
             <Flag className="w-3 h-3" />
-            <span>Flagged ({stats.flagged})</span>
+            <span>{t('staff.flagged', { count: stats.flagged })}</span>
           </button>
           <button
             type="button"
@@ -652,7 +652,7 @@ export default function DashboardPage() {
             }`}
           >
             <AlertTriangle className="w-3 h-3" />
-            <span>Overdue ({stats.overdue})</span>
+            <span>{t('staff.overdue', { count: stats.overdue })}</span>
           </button>
         </div>
 
@@ -665,7 +665,7 @@ export default function DashboardPage() {
             className="inline-flex items-center gap-1.5"
           >
             <Columns className="w-3.5 h-3.5" />
-            <span>Queue &amp; Map</span>
+            <span>{t('staff.listMap')}</span>
           </button>
           <button
             type="button"
@@ -674,7 +674,7 @@ export default function DashboardPage() {
             className="inline-flex items-center gap-1.5"
           >
             <TableIcon className="w-3.5 h-3.5" />
-            <span>Data Grid</span>
+            <span>{t('staff.table')}</span>
           </button>
           <button
             type="button"
@@ -683,7 +683,7 @@ export default function DashboardPage() {
             className="inline-flex items-center gap-1.5"
           >
             <MapIcon className="w-3.5 h-3.5" />
-            <span>Full Map</span>
+            <span>{t('staff.fullMap')}</span>
           </button>
         </div>
       </div>
@@ -691,12 +691,12 @@ export default function DashboardPage() {
       {/* Search, Ward Filter & Utilities Bar */}
       <div className="civic-queue-filters px-5 py-2 bg-[#f2f5fb] flex items-center gap-2 flex-wrap shrink-0">
         <div className="w-full min-w-0 lg:w-auto lg:min-w-[235px] lg:max-w-lg lg:flex-1">
-          <SearchField label="Search tickets" placeholder="Ticket ID, issue or place" value={search} onChange={setSearch}
+          <SearchField label={t('staff.search')} placeholder={t('staff.searchHint')} value={search} onChange={setSearch}
             onSubmit={() => { setSettledSearch(search.trim()); setPage(1); }} />
         </div>
 
         <select
-          aria-label="Filter tickets by category"
+          aria-label={t('staff.byCategory')}
           value={filterCategory}
           onChange={(e) => {
             setFilterCategory(e.target.value);
@@ -704,17 +704,17 @@ export default function DashboardPage() {
           }}
           className="bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-700"
         >
-          <option value="">All Categories</option>
+          <option value="">{t('feed.allCategories')}</option>
           {CATEGORIES.map((c) => (
             <option key={c.id} value={c.id}>
-              {c.label}
+              {getCategoryLabel(c.id)}
             </option>
           ))}
         </select>
 
         {!isWardOfficer && (
           <select
-            aria-label="Filter tickets by municipal ward"
+            aria-label={t('staff.byWard')}
             value={filterAuthority}
             onChange={(e) => {
               setFilterAuthority(e.target.value);
@@ -722,8 +722,8 @@ export default function DashboardPage() {
             }}
             className="bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-700 max-w-[190px]"
           >
-            <option value="">All Municipal Wards</option>
-            <option value="unassigned">Unassigned Only</option>
+            <option value="">{t('staff.allWards')}</option>
+            <option value="unassigned">{t('staff.unassignedOnly')}</option>
             {authorities.map((a) => (
               <option key={a._id} value={a._id}>
                 {a.name}
@@ -733,22 +733,22 @@ export default function DashboardPage() {
         )}
 
         <select
-          aria-label="Sort tickets"
+          aria-label={t('staff.sort')}
           value={sortBy}
           onChange={(e) => { setSortBy(e.target.value); setPage(1); }}
           className="bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-700"
         >
-          <option value="newest">Sort: Newest</option>
-          <option value="priority">Sort: Priority</option>
-          <option value="upvotes">Sort: Most Upvoted</option>
-          <option value="oldest">Sort: Oldest</option>
+          <option value="newest">{t('staff.newest')}</option>
+          <option value="priority">{t('staff.prioritySort')}</option>
+          <option value="upvotes">{t('staff.votesSort')}</option>
+          <option value="oldest">{t('staff.oldest')}</option>
         </select>
 
-        {loadError && <p role="alert" className="w-full rounded-lg bg-red-50 px-3 py-2 text-sm text-red-800">{loadError} <button type="button" onClick={() => fetchReports(true)} className="font-bold underline">Try again</button></p>}
+        {loadError && <p role="alert" className="w-full rounded-lg bg-red-50 px-3 py-2 text-sm text-red-800">{loadError} <button type="button" onClick={() => fetchReports(true)} className="font-bold underline">{t('myReports.retry')}</button></p>}
         {search.trim() && !loadError && <p role="status" className="w-full text-sm text-slate-600 lg:w-auto">
           {loading || search.trim() !== settledSearch || loadedQueueKey !== queueKey
-            ? 'Searching tickets…'
-            : matchingCount === null ? '' : `${matchingCount.toLocaleString('en-IN')} matching ${matchingCount === 1 ? 'ticket' : 'tickets'}`}
+            ? t('staff.searching')
+            : matchingCount === null ? '' : t(matchingCount === 1 ? 'staff.matchOne' : 'staff.matchMany', { count: matchingCount.toLocaleString(locale) })}
         </p>}
         <div className="ml-auto flex items-center gap-2">
           <div className="inline-flex items-center gap-1 bg-white border border-slate-200 rounded-lg px-1.5 py-1 text-[11px] font-bold text-slate-600 tabular-nums">
@@ -757,19 +757,19 @@ export default function DashboardPage() {
               disabled={page <= 1}
               onClick={() => setPage((p) => Math.max(1, p - 1))}
               className="p-0.5 hover:text-[#0B1F3A] disabled:opacity-35 cursor-pointer"
-              title="Previous page"
+              title={t('staff.previous')}
             >
               <ChevronLeft className="w-3.5 h-3.5" />
             </button>
             <span className="px-1">
-              Page {page} / {totalPages}
+              {t('staff.page', { page, total: totalPages })}
             </span>
             <button
               type="button"
               disabled={page >= totalPages}
               onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
               className="p-0.5 hover:text-[#0B1F3A] disabled:opacity-35 cursor-pointer"
-              title="Next page"
+              title={t('staff.next')}
             >
               <ChevronRight className="w-3.5 h-3.5" />
             </button>
@@ -777,7 +777,7 @@ export default function DashboardPage() {
 
           <button
             onClick={() => fetchReports(true, page)}
-            title="Sync latest data"
+            title={t('staff.sync')}
             className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 cursor-pointer"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
@@ -787,7 +787,7 @@ export default function DashboardPage() {
             className="inline-flex items-center gap-1.5 bg-[#0F766E] hover:bg-[#0D655E] text-white text-xs font-bold px-3 py-1.5 rounded-lg transition cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
-            <span>Export CSV</span>
+            <span>{t('staff.export')}</span>
           </button>
         </div>
       </div>
@@ -852,12 +852,12 @@ export default function DashboardPage() {
         {viewMode === 'split' && (
           <>
             <aside aria-label="Report queue" className="atlas-ops-pane atlas-ops-list w-full overflow-y-auto p-3 shrink-0">
-              <h2 className="mb-3 px-0.5 text-sm font-bold">Report queue</h2>
+              <h2 className="mb-3 px-0.5 text-sm font-bold">{t('staff.queue')}</h2>
               {loading ? (
                 <SkeletonList count={6} heightClass="h-24" />
               ) : filtered.length === 0 ? (
                 <div className="text-center py-16 px-4">
-                  <p className="text-sm font-bold text-slate-700">No matching grievances</p>
+                  <p className="text-sm font-bold text-slate-700">{t('staff.empty')}</p>
                   <p className="text-xs text-slate-500 mt-1">
                     Adjust your filters or navigate pages to view archived tickets.
                   </p>
@@ -952,17 +952,17 @@ export default function DashboardPage() {
                         onChange={toggleSelectAll}
                       />
                     </th>
-                    <th className="py-3 px-3">Issue</th>
-                    <th className="py-3 px-3">Ward / Zone</th>
-                    <th className="py-3 px-3">Citizen</th>
-                    <th className="py-3 px-3">Priority &amp; Flags</th>
-                    <th className="py-3 px-3">Quick Status</th>
-                    <th className="py-3 px-3 text-right">SLA Age</th>
+                    <th className="py-3 px-3">{t('staff.issue')}</th>
+                    <th className="py-3 px-3">{t('staff.ward')}</th>
+                    <th className="py-3 px-3">{t('staff.citizenShort')}</th>
+                    <th className="py-3 px-3">{t('staff.flags')}</th>
+                    <th className="py-3 px-3">{t('staff.quickStatus')}</th>
+                    <th className="py-3 px-3 text-right">{t('staff.age')}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-xs">
                   {filtered.map((r) => {
-                    const age = getTicketAge(r.createdAt, r.status);
+                    const age = getTicketAge(r.createdAt, r.status, t);
                     const isSelectedRow = selected?._id === r._id;
                     return (
                       <tr
@@ -989,7 +989,7 @@ export default function DashboardPage() {
                         </td>
                         <td className="py-2.5 px-3 text-[11px] font-semibold text-slate-700">
                           {r.authorityId?.name || (
-                            <span className="text-amber-700 font-bold">Unassigned</span>
+                            <span className="text-amber-700 font-bold">{t('staff.unassigned')}</span>
                           )}
                         </td>
                         <td className="py-2.5 px-3 text-[11px]">
@@ -1011,7 +1011,7 @@ export default function DashboardPage() {
                                   : 'bg-amber-50 text-amber-700 border-amber-200'
                               }`}
                             >
-                              {r.priority || 'medium'}
+                              {t(`staff.${r.priority || 'medium'}`)}
                             </span>
                             {r.flags?.length > 0 && (
                               <span
@@ -1075,7 +1075,7 @@ export default function DashboardPage() {
               onClick={() => selectTicket(null)}
               className="fixed inset-0 bg-slate-950/25 z-[1190] print:hidden"
             />
-            <motion.aside role="dialog" aria-modal="true" aria-label="Report dossier" initial={reduced ? false : { x: 80, opacity: 0 }}
+            <motion.aside role="dialog" aria-modal="true" aria-label={t('staff.details')} initial={reduced ? false : { x: 80, opacity: 0 }}
               animate={{ x: 0, opacity: 1 }} transition={{ duration: reduced ? 0 : 0.19 }}
               className="ticket-dossier fixed top-0 right-0 bottom-0 w-full max-w-[480px] bg-white border-l border-slate-200 flex flex-col z-[1200] shadow-2xl">
               <div className="p-4 bg-[#0B1F3A] text-white flex justify-between items-start gap-3 shrink-0 border-b-2 border-amber-400">
@@ -1104,14 +1104,14 @@ export default function DashboardPage() {
                       className="inline-flex items-center gap-1 text-[10px] font-bold bg-white/10 hover:bg-white/20 px-2 py-0.5 rounded text-slate-200 cursor-pointer print:hidden"
                     >
                       <Printer className="w-3 h-3" />
-                      <span>Print Order</span>
+                      <span>{t('staff.print')}</span>
                     </button>
                   </div>
                 </div>
                 <button
                   onClick={() => selectTicket(null)}
                   className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 hover:text-white transition cursor-pointer shrink-0 print:hidden"
-                  title="Close Inspector (Esc)"
+                  title={t('staff.closeReport')}
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -1148,13 +1148,13 @@ export default function DashboardPage() {
                     }`}
                   >
                     {selected.photoUrl && (
-                      <button type="button" aria-label="View original evidence photo"
+                      <button type="button" aria-label="View the first photo"
                         onClick={() => setPreviewPhoto(selected.photoUrl)}
                         className="relative rounded-xl overflow-hidden border border-slate-200 cursor-zoom-in group bg-slate-900"
                       >
                         <img
                           src={selected.photoUrl}
-                          alt="Before evidence"
+                          alt="Before the repair"
                           className="w-full h-36 object-cover group-hover:opacity-90 transition"
                         />
                         <span className="absolute top-2 left-2 bg-slate-950/80 text-white text-[9px] font-bold uppercase px-2 py-0.5 rounded">
@@ -1163,13 +1163,13 @@ export default function DashboardPage() {
                       </button>
                     )}
                     {selected.resolvedPhotoUrl && (
-                      <button type="button" aria-label="View completion proof photo"
+                      <button type="button" aria-label="View the finished repair photo"
                         onClick={() => setPreviewPhoto(selected.resolvedPhotoUrl)}
                         className="relative rounded-xl overflow-hidden border-2 border-emerald-500 cursor-zoom-in group bg-slate-900"
                       >
                         <img
                           src={selected.resolvedPhotoUrl}
-                          alt="After proof"
+                          alt="After the repair"
                           className="w-full h-36 object-cover group-hover:opacity-90 transition"
                         />
                         <span className="absolute top-2 left-2 bg-emerald-600 text-white text-[9px] font-bold uppercase px-2 py-0.5 rounded">
@@ -1188,8 +1188,8 @@ export default function DashboardPage() {
 
                   <input
                     type="text"
-                    aria-label="Officer remarks"
-                    placeholder="Officer remarks / field crew note..."
+                    aria-label={t('staff.note')}
+                    placeholder={t('staff.noteHint')}
                     value={adminNote}
                     onChange={(e) => setAdminNote(e.target.value)}
                     className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-2 text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#0B1F3A]"
@@ -1198,14 +1198,14 @@ export default function DashboardPage() {
                   <label className="flex items-center justify-between bg-white border border-dashed border-slate-300 rounded-lg px-3 py-2 cursor-pointer hover:border-[#0B1F3A] transition">
                     <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700">
                       <Upload className="w-3.5 h-3.5 text-[#0F766E]" />
-                      <span>{proofFile ? proofFile.name : 'Attach Repair Proof Photo'}</span>
+                      <span>{proofFile ? proofFile.name : t('staff.repairPhoto')}</span>
                     </span>
                     <span className="text-[10px] font-bold bg-slate-100 px-2 py-0.5 rounded text-slate-700">
                       Browse
                     </span>
                     <input
                       type="file"
-                      aria-label="Attach repair proof photo"
+                      aria-label={t('staff.repairPhoto')}
                       accept="image/*"
                       onChange={handleProofChange}
                       className="sr-only"
@@ -1241,7 +1241,7 @@ export default function DashboardPage() {
                         className="px-2.5 py-2 text-[10px] font-extrabold uppercase tracking-wider text-white rounded-lg transition hover:brightness-110 disabled:opacity-50 cursor-pointer"
                         style={{ backgroundColor: STATUS_COLORS[s] }}
                       >
-                        Mark {getStatusLabel(s)}
+                        {t('staff.markStatus', { status: getStatusLabel(s) })}
                       </button>
                     ))}
                   </div>
@@ -1250,12 +1250,12 @@ export default function DashboardPage() {
                 {/* Ward Routing & Priority */}
                 <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200 space-y-3 print:hidden">
                   <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500 block">
-                    Ward Routing &amp; Priority
+                    {t('staff.assignedPriority')}
                   </span>
 
                   <div>
                     <label className="text-[10px] font-bold text-slate-500 block mb-1">
-                      Assigned Municipal Ward
+                      {t('staff.ward')}
                     </label>
                     <select
                       disabled={updating || isWardOfficer}
@@ -1265,7 +1265,7 @@ export default function DashboardPage() {
                       }
                       className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-2 text-xs font-bold text-slate-800 disabled:opacity-70"
                     >
-                      <option value="">Unassigned (Manual Review)</option>
+                      <option value="">{t('staff.review')}</option>
                       {authorities.map((a) => (
                         <option key={a._id} value={a._id}>
                           {a.name} — {a.department}
@@ -1276,7 +1276,7 @@ export default function DashboardPage() {
 
                   <div>
                     <label className="text-[10px] font-bold text-slate-500 block mb-1">
-                      Severity Priority
+                      {t('staff.priority')}
                     </label>
                     <div className="grid grid-cols-3 gap-1.5">
                       {['low', 'medium', 'high'].map((p) => {
@@ -1403,7 +1403,7 @@ export default function DashboardPage() {
                         </p>
                         {h.note && <p className="text-[11px] text-slate-600">{h.note}</p>}
                         <p className="text-[10px] text-slate-400">
-                          {new Date(h.timestamp).toLocaleString('en-IN')}
+                          {new Date(h.timestamp).toLocaleString(locale)}
                         </p>
                       </div>
                     ))}
@@ -1418,7 +1418,7 @@ export default function DashboardPage() {
                   className="w-full inline-flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-bold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 transition cursor-pointer"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
-                  <span>Delete Report Permanently</span>
+                  <span>{t('staff.remove')}</span>
                 </button>
               </div>
             </motion.aside>
@@ -1434,7 +1434,7 @@ export default function DashboardPage() {
         >
           <img
             src={previewPhoto}
-            alt="Full evidence"
+            alt="Full-size report photo"
             className="max-w-full max-h-full rounded-xl shadow-2xl border border-white/20"
           />
           <button

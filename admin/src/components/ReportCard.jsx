@@ -1,7 +1,7 @@
 import React from 'react';
 import { MapPin, ThumbsUp, ShieldCheck, CheckCircle2, Building2, Clock, Flag } from 'lucide-react';
 import StatusBadge from './StatusBadge';
-import { CATEGORY_LABEL } from '../utils/categories';
+import { useLanguage } from '../context/LanguageContext';
 import { getTicketAge } from '../utils/timeAgo';
 
 const CATEGORY_CODE = {
@@ -18,6 +18,7 @@ const CATEGORY_CODE = {
 };
 
 export default function ReportCard({ report, onClick, active }) {
+  const { t, getCategoryLabel } = useLanguage();
   const coords = report.location?.coordinates;
   const hasCoords = Array.isArray(coords) && coords.length === 2;
   const lng = hasCoords ? coords[0] : null;
@@ -32,7 +33,7 @@ export default function ReportCard({ report, onClick, active }) {
   const isVerified = Boolean(
     report.reporterId?.isEmailVerified || report.reporterId?.isPhoneVerified
   );
-  const age = getTicketAge(report.createdAt, report.status);
+  const age = getTicketAge(report.createdAt, report.status, t);
   const ageBadgeCls = {
     overdue: prioColors.high,
     warning: prioColors.medium,
@@ -80,7 +81,7 @@ export default function ReportCard({ report, onClick, active }) {
             <span
               className="atlas-eyebrow truncate text-[11px] font-extrabold uppercase tracking-wider"
             >
-              {CATEGORY_LABEL[report.category] || report.category}
+              {getCategoryLabel(report.category) || report.category}
             </span>
             <div className="flex items-center gap-1.5 shrink-0">
               {report.flags?.length > 0 && (

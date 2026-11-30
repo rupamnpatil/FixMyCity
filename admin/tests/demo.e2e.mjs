@@ -86,7 +86,7 @@ test('demo completes resident-to-officer workflow and isolates super-admin route
     assert.equal(await drainage.getAttribute('href'), '/signup?category=drainage');
     const faq = page.getByRole('region', { name: 'Frequently asked questions' });
     const routingQuestion = faq.getByText('Who receives my report?', { exact: true });
-    const routingAnswer = faq.getByText(/The map pin and issue type determine/);
+    const routingAnswer = faq.getByText(/We use the location and type of problem/);
     await routingQuestion.click();
     await routingAnswer.waitFor();
     await faq.getByText('How can I check what was fixed?', { exact: true }).press('Enter');
@@ -148,7 +148,7 @@ test('demo completes resident-to-officer workflow and isolates super-admin route
     const blockedDrain = page.getByText('Blocked drain near the school entrance', { exact: true });
     await pothole.waitFor();
     await blockedDrain.waitFor();
-    const category = page.getByLabel('Issue Category', { exact: true });
+    const category = page.getByLabel('Type of problem', { exact: true });
     await category.selectOption('pothole');
     await blockedDrain.waitFor({ state: 'hidden' });
     await pothole.waitFor();
@@ -175,11 +175,11 @@ test('demo completes resident-to-officer workflow and isolates super-admin route
     await capture('citizen-mobile');
     assert.equal((await request('get', '/users')).status, 403);
     assert.equal((await request('post', '/reports/pune-1001/upvote')).status, 400);
-    await page.getByRole('link', { name: 'Live Map', exact: true }).click();
+    await page.getByRole('link', { name: 'Map', exact: true }).click();
     await page.waitForURL('**/app/map');
     await page.context().grantPermissions(['geolocation'], { origin: base });
     await page.context().setGeolocation({ latitude: 18.5121, longitude: 73.8081 });
-    await page.getByRole('button', { name: 'Use Current GPS' }).click();
+    await page.getByRole('button', { name: 'Use my location' }).click();
     await page.getByRole('status').getByText(/The blue dot shows your current location/).waitFor();
     const liveMap = page.locator('.leaflet-container');
     await liveMap.locator('.civic-current-location').waitFor();
@@ -193,8 +193,8 @@ test('demo completes resident-to-officer workflow and isolates super-admin route
     await page.goto(`${base}/app/report?lat=18.5038&lng=73.8206`);
     await page.getByText('Location selected', { exact: true }).waitFor();
     await page.locator('img.leaflet-marker-icon').evaluate((img) => img.decode());
-    await page.getByRole('button', { name: 'Upvote existing ticket' }).waitFor();
-    await page.getByRole('button', { name: 'Submit as corroboration' }).waitFor();
+    await page.getByRole('button', { name: 'Vote for existing report' }).waitFor();
+    await page.getByRole('button', { name: 'Add photo to existing report' }).waitFor();
     const locationSearch = page.getByLabel('Search for a report location');
     await locationSearch.fill('Karve');
     await locationSearch.press('Enter');
@@ -209,7 +209,7 @@ test('demo completes resident-to-officer workflow and isolates super-admin route
     const [gallery] = await Promise.all([page.waitForEvent('filechooser'), galleryPicker.tap()]);
     await gallery.setFiles(fileURLToPath(new URL('../src/assets/demo/road-before.webp', import.meta.url)));
     await page.getByText(/Image ready/).waitFor();
-    const evidencePreview = page.getByAltText('Evidence photo preview');
+    const evidencePreview = page.getByAltText('Selected photo');
     await evidencePreview.evaluate((image) => image.decode());
     const galleryPreview = await evidencePreview.getAttribute('src');
 
@@ -237,13 +237,14 @@ test('demo completes resident-to-officer workflow and isolates super-admin route
     await page.waitForFunction((previous) => document.querySelector('.civic-report-photo img')?.src !== previous, galleryPreview);
     await evidencePreview.evaluate((image) => image.decode());
     await page.locator('textarea').fill('Demo pothole beside the community park gate');
-    const submitReport = page.getByRole('button', { name: /Submit Grievance Report/ });
+    const submitReport = page.getByRole('button', { name: 'Send Report', exact: true });
     await submitReport.click();
     await page.getByText('Choose a location for the issue before submitting.', { exact: true }).waitFor();
     assert.equal(await page.getByLabel('Search for a report location').evaluate((input) => input === document.activeElement), true);
-    await page.getByRole('button', { name: 'Use Current GPS' }).click();
+    await page.getByRole('button', { name: 'Use my location' }).click();
     await page.getByText('18.51210, 73.80810', { exact: true }).waitFor();
     await reportAddress.fill('Community park, east gate');
+    const previousRewards = (await request('get', '/users/me/stats')).data;
     await submitReport.click();
     await page.waitForURL('**/app/ticket/*');
     const reportId = new URL(page.url()).pathname.split('/').at(-1);
@@ -251,6 +252,16 @@ test('demo completes resident-to-officer workflow and isolates super-admin route
     assert.equal(submittedReport.authorityId._id, 'kothrud');
     assert.deepEqual(submittedReport.location.coordinates, [73.8081, 18.5121]);
     assert.equal(submittedReport.address, 'Community park, east gate');
+    const vote = await request('post', '/reports/pune-1002/upvote');
+    assert.equal(vote.data.upvoted, true);
+    const rewards = (await request('get', '/users/me/stats')).data;
+    assert.equal(rewards.stats.reportCount, previousRewards.stats.reportCount + 1);
+    assert.equal(rewards.stats.votesGiven, previousRewards.stats.votesGiven + 1);
+    assert.equal(rewards.points, previousRewards.points + 10);
+    await page.goto(`${base}/app/rewards`);
+    await page.getByText(`${rewards.points} Points`, { exact: true }).waitFor();
+    const given = page.locator('dl > div').filter({ hasText: 'Votes you gave' });
+    assert.equal(await given.locator('dd').innerText(), String(rewards.stats.votesGiven));
 
     await page.getByRole('link', { name: 'My Reports', exact: true }).click();
     const myReport = page.getByRole('link', { name: /Demo pothole beside the community park gate/ });
@@ -273,11 +284,11 @@ test('demo completes resident-to-officer workflow and isolates super-admin route
     const mobileMenu = page.getByRole('button', { name: 'Toggle navigation' });
     await mobileMenu.click();
     assert.equal(await mobileMenu.getAttribute('aria-expanded'), 'true');
-    await page.getByRole('link', { name: 'GIS analytics' }).waitFor();
+    await page.getByRole('link', { name: 'Report Stats' }).waitFor();
     await mobileMenu.click();
     assert.equal(await mobileMenu.getAttribute('aria-expanded'), 'false');
-    await page.getByRole('button', { name: 'Data Grid', exact: true }).click();
-    assert.equal(await page.getByRole('button', { name: 'Data Grid', exact: true }).getAttribute('aria-pressed'), 'true');
+    await page.getByRole('button', { name: 'Table', exact: true }).click();
+    assert.equal(await page.getByRole('button', { name: 'Table', exact: true }).getAttribute('aria-pressed'), 'true');
     const queueCategory = page.getByLabel('Filter tickets by category');
     const queueSearch = page.getByRole('searchbox', { name: 'Search tickets' });
     const selectAllTickets = page.getByRole('checkbox', { name: 'Select all tickets on this page' });
@@ -298,14 +309,14 @@ test('demo completes resident-to-officer workflow and isolates super-admin route
     assert.equal((await request('patch', `/reports/${reportId}/status`, { status: 'resolved', note: 'Fixed the pothole.' })).status, 400);
     await page.setViewportSize({ width: 1440, height: 900 });
     assert.equal(await mobileMenu.isVisible(), false);
-    await page.getByRole('button', { name: 'Queue & Map', exact: true }).click();
+    await page.getByRole('button', { name: 'List & Map', exact: true }).click();
     await capture('operations-desktop');
     await page.goto(`${base}/admin?ticket=${reportId}`);
-    const dossier = page.getByRole('dialog', { name: 'Report dossier' });
-    await dossier.getByLabel('Officer remarks').fill('Fixed the pothole and inspected the surface.');
-    await dossier.getByLabel('Attach repair proof photo').setInputFiles(fileURLToPath(new URL('../src/assets/demo/road-after.webp', import.meta.url)));
+    const dossier = page.getByRole('dialog', { name: 'Report details' });
+    await dossier.getByLabel('Staff note').fill('Fixed the pothole and inspected the surface.');
+    await dossier.getByLabel('Add repair photo').setInputFiles(fileURLToPath(new URL('../src/assets/demo/road-after.webp', import.meta.url)));
     await dossier.getByRole('button', { name: 'Mark Resolved', exact: true }).click();
-    await dossier.getByAltText('After proof').waitFor();
+    await dossier.getByAltText('After the repair').waitFor();
     assert.equal((await request('get', `/reports/${reportId}`)).data.report.status, 'resolved');
     await dossier.getByTitle('Close Inspector (Esc)').click();
     await dossier.waitFor({ state: 'hidden' });
@@ -315,34 +326,34 @@ test('demo completes resident-to-officer workflow and isolates super-admin route
     await page.locator('summary[aria-label="Demo role switcher"]').click();
     await page.getByText(/New sample report: damaged asphalt beside a pedestrian route/).first().waitFor();
     await page.goto(`${base}/admin/analytics`);
-    await page.getByRole('heading', { name: 'GIS analytics', exact: true }).waitFor();
-    await page.getByRole('heading', { name: 'Ward performance' }).waitFor();
+    await page.getByRole('heading', { name: 'Report Stats', exact: true }).waitFor();
+    await page.getByRole('heading', { name: 'Reports by ward' }).waitFor();
     assert.equal((await request('get', '/reports/analytics')).data.analytics.wardBreakdown.every((ward) => ward.id === 'kothrud'), true);
     await page.goto(`${base}/admin/super`);
     await page.waitForURL('**/admin');
-    assert.equal(await page.getByRole('heading', { name: 'Super-admin workspace' }).count(), 0);
+    assert.equal(await page.getByRole('heading', { name: 'Super Admin' }).count(), 0);
 
     await selectRole('Super Admin');
-    await page.getByRole('heading', { name: 'Super-admin workspace' }).waitFor();
+    await page.getByRole('heading', { name: 'Super Admin' }).waitFor();
     await capture('super-admin-desktop');
     assert.equal((await request('get', '/users')).data.users.length, 12);
-    await page.getByRole('link', { name: /Wards and authorities/ }).click();
+    await page.getByRole('link', { name: /Wards and teams/ }).click();
     await page.getByLabel('Test latitude', { exact: true }).fill('18.5099');
     await page.getByLabel('Test longitude', { exact: true }).fill('73.8081');
     await page.getByRole('button', { name: 'Check Ward' }).click();
-    await page.getByText('1 active officer on this queue', { exact: true }).waitFor();
+    await page.getByText('1 active officer handles reports for this team.', { exact: true }).waitFor();
     assert.equal((await request('get', '/authorities/locate?lat=18.5099&lng=73.8081&category=pothole')).data.authority._id, 'kothrud');
-    await page.getByLabel('Routing test issue category').selectOption('water');
+    await page.getByLabel('Problem type for this test').selectOption('water');
     await page.getByRole('button', { name: 'Check Ward' }).click();
-    await page.getByText('Super-admin manual queue', { exact: true }).waitFor();
-    await page.getByText('There is no Water or General coverage at this point.', { exact: true }).waitFor();
+    await page.getByText('A super admin checks this report', { exact: true }).waitFor();
+    await page.getByText('The Water and general teams do not cover this spot.', { exact: true }).waitFor();
     await page.getByLabel('Test latitude', { exact: true }).fill('18.523');
     await page.getByLabel('Test longitude', { exact: true }).fill('73.856');
-    await page.getByLabel('Routing test issue category').selectOption('streetlight');
+    await page.getByLabel('Problem type for this test').selectOption('streetlight');
     await page.getByRole('button', { name: 'Check Ward' }).click();
     await page.getByRole('link', { name: 'Assign officers', exact: true }).waitFor();
     await selectRole('Verified Citizen');
-    await page.getByRole('heading', { name: 'Neighborhood Civic Feed' }).waitFor();
+    await page.getByRole('heading', { name: 'Local Reports' }).waitFor();
     await capture('citizen-desktop');
     await page.getByRole('button', { name: 'Notifications', exact: true }).click();
     await page.getByText('Report status updated', { exact: true }).click();
@@ -386,13 +397,14 @@ test('demo completes resident-to-officer workflow and isolates super-admin route
     await selectRole('Public');
     await page.getByRole('link', { name: 'Streetlight', exact: true }).click();
     await page.getByRole('link', { name: 'Already have an account? Sign In' }).click();
-    await page.locator('input[type=email]').fill('tester@fixmycity.example');
-    await page.locator('input[type=password]').fill('DemoPass#123');
+    await page.waitForURL('**/login');
+    await page.getByLabel('Email address', { exact: true }).fill('tester@fixmycity.example');
+    await page.getByLabel('Password', { exact: true }).fill('DemoPass#123');
     await page.getByRole('button', { name: 'Sign In to FixMyCity' }).click();
     await page.waitForURL('**/app/report?category=streetlight');
     await page.getByRole('button', { name: /Streetlight/, pressed: true }).waitFor();
-    await page.getByRole('button', { name: /Sanitation/ }).click();
-    await page.getByRole('button', { name: /Sanitation/, pressed: true }).waitFor();
+    await page.getByRole('button', { name: /Garbage and waste/ }).click();
+    await page.getByRole('button', { name: /Garbage and waste/, pressed: true }).waitFor();
     assert.deepEqual(errors, []);
   } finally {
     await browser?.close();
@@ -468,6 +480,15 @@ test('live homepage and GIS show actual totals or unavailable states, with citiz
         ];
         return route.fulfill({ json: { results } });
       }
+      if (url.pathname === '/api/users/me/stats') {
+        return route.fulfill({ json: {
+          points: 10, stats: { reportCount: 1, resolvedCount: 0, totalUpvotes: 0, votesGiven: 2, photosAdded: 1 },
+          badges: ['first_reporter'], allBadges: [{ id: 'first_reporter', label: 'First Reporter' }],
+        } });
+      }
+      if (url.pathname === '/api/users/leaderboard') {
+        return route.fulfill({ status: 503, json: { success: false } });
+      }
       return route.fulfill({ json: { reports: [], authorities: [], notifications: [] } });
     });
 
@@ -519,6 +540,16 @@ test('live homepage and GIS show actual totals or unavailable states, with citiz
     await place.press('Enter');
     await page.getByRole('button', { name: 'Palghar district, Maharashtra', exact: true }).click();
     assert.equal(await page.getByLabel('Address or nearby landmark').inputValue(), 'Palghar district, Maharashtra');
+    await page.getByRole('combobox', { name: 'Language' }).selectOption('mr');
+    await page.getByRole('heading', { name: 'समस्या नोंदवा', exact: true }).waitFor();
+    await page.goto(base + '/app/rewards');
+    await page.getByText('१० गुण', { exact: true }).waitFor();
+    await page.getByText('तुम्ही दिलेली मते', { exact: true }).waitFor();
+    await page.getByRole('status').getByText('क्रमवारी उघडता आली नाही.').waitFor();
+    await page.getByRole('combobox', { name: 'भाषा' }).selectOption('hi');
+    await page.getByText('पहली शिकायत', { exact: true }).waitFor();
+    await page.getByText('आपके दिए वोट', { exact: true }).waitFor();
+    await page.getByRole('combobox', { name: 'भाषा' }).selectOption('en');
     await page.setViewportSize({ width: 1440, height: 900 });
 
     await page.goto(base + '/login');
@@ -527,7 +558,7 @@ test('live homepage and GIS show actual totals or unavailable states, with citiz
     await page.waitForURL('**/app/feed');
     const anotherTab = await context.newPage();
     await anotherTab.goto(base + '/app/feed');
-    await anotherTab.getByRole('heading', { name: 'Neighborhood Civic Feed' }).waitFor();
+    await anotherTab.getByRole('heading', { name: 'Local Reports' }).waitFor();
     assert.equal(await anotherTab.evaluate(() => localStorage.getItem('token')), 'resident-session');
     assert.equal(await anotherTab.evaluate(() => sessionStorage.getItem('token')), null);
     await anotherTab.getByRole('button', { name: 'Sign Out' }).click();
@@ -546,10 +577,10 @@ test('live homepage and GIS show actual totals or unavailable states, with citiz
     assert.equal(await page.evaluate(() => sessionStorage.getItem('token')), 'staff-session');
     assert.equal(await page.evaluate(() => localStorage.getItem('token')), null);
     await page.goto(base + '/admin/analytics');
-    await page.getByRole('heading', { name: 'Ward performance' }).waitFor();
+    await page.getByRole('heading', { name: 'Reports by ward' }).waitFor();
     await page.getByText('Last updated at').waitFor();
     await page.getByText('22 d 3 h 48 min', { exact: true }).waitFor();
-    await page.getByText('From submission to resolution · 2 reports with recorded dates').waitFor();
+    await page.getByText('Based on 2 reports.').waitFor();
     await page.getByText('No reports were submitted in the last 7 days.').waitFor();
     analyticsAvailable = false;
     await page.getByRole('button', { name: 'Refresh analytics' }).click();
@@ -559,7 +590,7 @@ test('live homepage and GIS show actual totals or unavailable states, with citiz
     analytics = { ...analytics, totalReports: 0, avgHours: null, timedResolutionCount: 0, resolutionRate: null, byStatus: {} };
     await page.getByRole('button', { name: 'Try again' }).click();
     await page.getByRole('button', { name: 'Refresh analytics' }).waitFor();
-    await page.getByText('No recorded resolution timing available.').waitFor();
+    await page.getByText('No reports with both dates recorded.').waitFor();
     assert.equal(await page.getByText('22 d 3 h 48 min', { exact: true }).count(), 0);
     assert.equal(await page.getByText('0%', { exact: true }).count(), 0);
     assert.equal(await page.getByRole('alert').count(), 0);

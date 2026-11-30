@@ -4,6 +4,8 @@ import { MailCheck, RefreshCw, ShieldCheck, Smartphone } from 'lucide-react';
 import client from '../api/client';
 import { useAuth, homeFor } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
+import { useLanguage } from '../context/LanguageContext';
+import LanguageSelect from '../components/LanguageSelect';
 import { OtpInput, formatCountdown } from '../components/OtpInput';
 import { useOtpClock } from '../hooks/useOtpClock';
 import Turnstile, { turnstileSiteKey } from '../components/Turnstile';
@@ -18,6 +20,7 @@ export default function VerifyOtpPage() {
 function VerificationForm({ sms }) {
   const { user, loading, updateUser } = useAuth();
   const { showToast } = useToast();
+  const { t } = useLanguage();
   const navigate = useNavigate();
   const { state } = useLocation();
 
@@ -46,9 +49,9 @@ function VerificationForm({ sms }) {
       setOtp('');
       clock.start();
       setLocked(false);
-      showToast(res.data?.message || 'Verification code sent!', 'success');
+      showToast(res.data?.message || t('authUI.codeSent'), 'success');
     } catch (err) {
-      setError(err.response?.data?.message || 'Could not send OTP.');
+      setError(err.response?.data?.message || t('authUI.codeError'));
     } finally {
       setSending(false);
       if (turnstileSiteKey) { setChallenge(''); refreshWidget((key) => key + 1); }
@@ -78,11 +81,11 @@ function VerificationForm({ sms }) {
     try {
       const res = await client.post(sms ? '/auth/verify-otp' : '/auth/verify-email-otp', { otp: otp.trim() });
       updateUser(res.data?.user);
-      showToast(sms ? 'Phone number verified successfully!' : 'Email verified successfully!', 'success');
+      showToast(sms ? t('authUI.phoneOk') : t('authUI.emailOk'), 'success');
       navigate(destination, { replace: true });
     } catch (err) {
       if (err.response?.status === 429) setLocked(true);
-      setError(err.response?.data?.message || 'Invalid or expired OTP.');
+      setError(err.response?.data?.message || t('authUI.badCode'));
     } finally {
       setVerifying(false);
     }
@@ -96,27 +99,28 @@ function VerificationForm({ sms }) {
             <ChannelIcon className="w-5 h-5 text-amber-400" />
           </div>
           <div>
-            <h1 className="text-xl font-extrabold tracking-tight">{sms ? 'Verify your phone' : 'Verify your email'}</h1>
+            <h1 className="text-xl font-extrabold tracking-tight">{sms ? t('authUI.phoneVerify') : t('authUI.emailVerify')}</h1>
             <p className="max-w-[260px] truncate text-sm text-indigo-100">{recipient}</p>
           </div>
         </div>
 
         <form onSubmit={handleVerify} className="p-6 space-y-4">
+          <div className="flex justify-end"><LanguageSelect /></div>
           {(sms ? !user.isEmailVerified : smsAvailable && !user.isPhoneVerified) && (
             <Link to={sms ? '/verify-otp' : '/verify-otp?channel=sms'} state={state} className="inline-flex min-h-9 items-center text-sm font-bold text-teal-800 underline">
-              {sms ? 'Verify by email' : 'Verify by SMS'}
+              {sms ? t('authUI.verifyByEmail') : t('authUI.verifyBySms')}
             </Link>
           )}
           <p className="text-sm text-slate-600 leading-relaxed">
-            {!canSend ? 'SMS is unavailable for this account. Save a valid mobile number in your profile or use email.'
-              : devOtp ? 'Use the demo code below to try verification.'
-              : clock.issued ? <>Enter the 6-digit code sent to <strong>{recipient}</strong>.</>
-              : <>Request a 6-digit code for <strong>{recipient}</strong>.</>}
+            {!canSend ? t('authUI.smsUnavailable')
+              : devOtp ? t('authUI.useDemo')
+              : clock.issued ? <>{t('authUI.sentTo')} <strong>{recipient}</strong>.</>
+              : <>{t('authUI.requestCode')} <strong>{recipient}</strong>.</>}
           </p>
 
           {devOtp && (
             <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-xs font-bold text-amber-900">
-              Demo verification code{' '}
+              {t('authUI.demoCode')}{' '}
               <span className="font-mono text-sm tracking-widest">{devOtp}</span>
             </div>
           )}
@@ -129,7 +133,7 @@ function VerificationForm({ sms }) {
 
           <OtpInput value={otp} onChange={setOtp} />
           {canSend && turnstileSiteKey && clock.cooldown === 0 && <Turnstile key={widget} onToken={setChallenge} />}
-          {clock.issued && <p className="text-sm text-slate-600">{clock.expires ? `Code expires in ${formatCountdown(clock.expires)}` : 'Code expired. Request a new one.'}</p>}
+          {clock.issued && <p className="text-sm text-slate-600">{clock.expires ? t('authUI.expiresIn', { time: formatCountdown(clock.expires) }) : t('authUI.expired')}</p>}
 
           <button
             type="submit"
@@ -137,7 +141,7 @@ function VerificationForm({ sms }) {
             className="civic-button civic-button--primary w-full disabled:opacity-50"
           >
             <ShieldCheck className="w-4 h-4" />
-            <span>{verifying ? 'Verifying...' : 'Verify & Continue'}</span>
+            <span>{verifying ? t('authUI.verifying') : t('authUI.continue')}</span>
           </button>
 
           <div className="flex items-center justify-between pt-2 text-xs">
@@ -150,10 +154,10 @@ function VerificationForm({ sms }) {
               <RefreshCw className="w-3.5 h-3.5" />
               <span>
                 {clock.cooldown > 0
-                  ? `Resend in ${clock.cooldown}s`
+                  ? t('authUI.resendIn', { seconds: clock.cooldown })
                   : sending
-                  ? 'Sending...'
-                  : clock.issued ? 'Resend Code' : 'Send Code'}
+                  ? t('authUI.sending')
+                  : clock.issued ? t('authUI.resendCode') : t('authUI.sendCode')}
               </span>
             </button>
 
@@ -162,7 +166,7 @@ function VerificationForm({ sms }) {
               onClick={() => navigate(state?.fromProfile ? destination : homeFor(user.role))}
               className="font-bold text-slate-500 hover:text-[#0B1F3A] cursor-pointer"
             >
-              Skip for now
+              {t('authUI.skip')}
             </button>
           </div>
         </form>

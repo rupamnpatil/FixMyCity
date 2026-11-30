@@ -31,6 +31,7 @@ function CurrentLocation({ position }) {
 }
 
 function ReportMarkers({ reports, getCategoryLabel, getStatusLabel }) {
+  const { t } = useLanguage();
   const map = useMapEvents({ zoomend: () => setZoom(map.getZoom()) });
   const [zoom, setZoom] = useState(() => map.getZoom());
   const groups = useMemo(() => {
@@ -61,7 +62,7 @@ function ReportMarkers({ reports, getCategoryLabel, getStatusLabel }) {
           {report.photoUrl && <img src={report.photoUrl} alt="" className="h-20 w-full rounded object-cover" loading="lazy" />}
           <p className="m-0 text-sm font-bold">{CATEGORY_EMOJI[report.category]} {getCategoryLabel(report.category)}</p>
           <p className="m-0 text-sm">{getStatusLabel(report.status)}</p>
-          <Link to={`/app/ticket/${report._id}`} className="block font-bold">Open report</Link>
+          <Link to={`/app/ticket/${report._id}`} className="block font-bold">{t('citizenUI.openReport')}</Link>
         </div>
       </Popup>
     </CircleMarker>;
@@ -122,9 +123,9 @@ export default function CitizenMapPage() {
     <div className="space-y-3">
       <div className="civic-panel flex flex-wrap items-center justify-between gap-3 p-4 sm:p-5">
         <div>
-          <h1 className="civic-page-heading">Live Civic Map</h1>
+          <h1 className="civic-page-heading">{t('nav.map')}</h1>
           <p className="civic-subtitle mt-1">
-            Click any marker to inspect a report, or click anywhere on the map to pin a new issue.
+            {t('citizenUI.mapIntro')}
           </p>
         </div>
         <Link
@@ -132,11 +133,11 @@ export default function CitizenMapPage() {
           className="civic-button civic-button--primary"
         >
           <Plus className="w-4 h-4" />
-          <span>New Report</span>
+          <span>{t('citizenUI.newReport')}</span>
         </Link>
       </div>
 
-      {loadError && <p role="alert" className="rounded-xl bg-red-50 p-3 text-sm text-red-800">Report markers could not load. The map can still be used to select a report location.</p>}
+      {loadError && <p role="alert" className="rounded-xl bg-red-50 p-3 text-sm text-red-800">{t('citizenUI.markersError')}</p>}
       <div className="civic-panel relative isolate h-[68dvh] overflow-hidden">
         <button type="button" onClick={useCurrentLocation} disabled={gpsStatus === 'locating'}
           className="absolute top-3 right-3 z-[500] inline-flex min-h-11 cursor-pointer items-center gap-2 rounded-xl border border-emerald-200 bg-white px-3 text-sm font-bold text-emerald-900 shadow-sm hover:bg-emerald-50 disabled:opacity-75">
@@ -170,7 +171,7 @@ export default function CitizenMapPage() {
                 <div className="space-y-2">
                   <p className="text-xs font-bold text-[#0B1F3A] m-0 flex items-center gap-1">
                     <MapPin className="w-3.5 h-3.5 text-[#0F766E]" />
-                    <span>Pinned Location</span>
+                    <span>{t('citizenUI.selectedLocation')}</span>
                   </p>
                   <button
                     type="button"
@@ -179,7 +180,7 @@ export default function CitizenMapPage() {
                     }
                     className="px-3 py-1.5 rounded-lg bg-[#0B1F3A] text-white text-[11px] font-extrabold cursor-pointer"
                   >
-                    Report Issue Here →
+                    {t('citizenUI.reportHere')} →
                   </button>
                 </div>
               </Popup>
