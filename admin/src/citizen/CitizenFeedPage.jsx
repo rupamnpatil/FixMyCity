@@ -9,8 +9,6 @@ import {
   ShieldCheck,
   Clock,
   RefreshCw,
-  ClipboardList,
-  Compass,
   ListFilter,
   RotateCcw,
 } from 'lucide-react';
@@ -138,18 +136,10 @@ export default function CitizenFeedPage() {
         </div>
       )}
 
-      <section className="atlas-workspace-intro">
+      <header className="atlas-workspace-intro">
         <div>
           <h1 className="civic-page-heading">{t('feed.title')}</h1>
           <p className="civic-subtitle mt-1.5">{t('feed.subtitle')}</p>
-          <div className="mt-3 hidden flex-wrap gap-2 lg:flex">
-            <Link to="/app/map" className="atlas-shortcut">
-              <Compass size={15} aria-hidden="true" /> {t('nav.map')}
-            </Link>
-            <Link to="/app/my-reports" className="atlas-shortcut">
-              <ClipboardList size={15} aria-hidden="true" /> {t('nav.myReports')}
-            </Link>
-          </div>
         </div>
         <div className="flex items-center gap-2">
           <Link to="/app/report" className="civic-button civic-button--primary">
@@ -159,9 +149,9 @@ export default function CitizenFeedPage() {
             <RefreshCw className={loading ? 'size-4 motion-safe:animate-spin' : 'size-4'} aria-hidden="true" />
           </button>
         </div>
-      </section>
+      </header>
 
-      <div className="atlas-feed-controls civic-panel p-3">
+      <div className="atlas-feed-controls border-b border-[var(--civic-line)] pb-3">
         <SearchField label={t('feed.search')} value={search} onChange={setSearch} onSubmit={() => setSettledSearch(search.trim())} />
         <div className="atlas-feed-filters flex min-w-0 flex-wrap items-center gap-2">
           <div role="group" aria-label={t('feed.statusFilter')} className="atlas-feed-status atlas-segmented justify-self-start">

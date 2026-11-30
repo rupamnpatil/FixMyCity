@@ -1,6 +1,6 @@
 import React, { lazy, Suspense } from 'react';
 import { Routes, Route, Navigate, Outlet, Link } from 'react-router-dom';
-import { ArrowUpRight, Map, Users } from 'lucide-react';
+import { ChevronRight, Map, Users } from 'lucide-react';
 import AdminLayout from '../components/AdminLayout';
 import DashboardPage from './DashboardPage';
 import AnnouncementsPage from './AnnouncementsPage';
@@ -28,21 +28,23 @@ function SuperAdminHome() {
             <p className="civic-subtitle mt-2 max-w-lg">{t('staff.superIntro')}</p>
           </div>
         </div>
-        <div className="mt-7 grid gap-4 sm:grid-cols-2">
+        <ul className="civic-panel mt-5 max-w-3xl list-none divide-y divide-[var(--civic-line)] overflow-hidden">
           {[
             { to: 'authorities', title: t('staff.teams'), detail: t('staff.teamsIntro'), icon: Map },
             { to: 'users', title: t('staff.people'), detail: t('staff.peopleIntro'), icon: Users },
           ].map(({ to, title, detail, icon: Icon }) => (
-            <Link key={to} to={to} className="atlas-settings-card civic-panel civic-panel--interactive p-6">
-              <div className="flex items-start justify-between gap-3">
-                <span className="atlas-tile-icon"><Icon aria-hidden="true" /></span>
-                <ArrowUpRight size={18} className="atlas-muted" aria-hidden="true" />
-              </div>
-              <h2 className="mt-4 text-xl font-bold">{title}</h2>
-              <p className="mt-2 text-base leading-relaxed text-slate-600">{detail}</p>
-            </Link>
+            <li key={to}>
+              <Link to={to} className="atlas-settings-card grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 p-4 transition-colors hover:bg-emerald-50/60 focus-visible:outline-offset-[-3px] sm:px-5">
+                <Icon size={21} className="text-emerald-800" aria-hidden="true" />
+                <div>
+                  <h2 className="font-bold">{title}</h2>
+                  <p className="atlas-muted mt-1 text-sm leading-relaxed">{detail}</p>
+                </div>
+                <ChevronRight size={18} className="atlas-settings-arrow atlas-muted" aria-hidden="true" />
+              </Link>
+            </li>
           ))}
-        </div>
+        </ul>
       </div>
     </section>
   );

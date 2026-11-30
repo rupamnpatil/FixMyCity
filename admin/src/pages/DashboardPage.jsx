@@ -21,6 +21,7 @@ import {
   Flag,
   AlertTriangle,
   Printer,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Compass,
@@ -568,7 +569,6 @@ export default function DashboardPage() {
             active={filterStatus === 'submitted'}
             label={t('status.submitted')}
             count={stats.submitted}
-            tone="amber"
             onClick={() => {
               setFilterFlagged(false);
               setFilterStatus(filterStatus === 'submitted' ? '' : 'submitted');
@@ -579,7 +579,6 @@ export default function DashboardPage() {
             active={filterStatus === 'assigned'}
             label={t('status.assigned')}
             count={stats.assigned}
-            tone="blue"
             onClick={() => {
               setFilterFlagged(false);
               setFilterStatus(filterStatus === 'assigned' ? '' : 'assigned');
@@ -590,7 +589,6 @@ export default function DashboardPage() {
             active={filterStatus === 'in_progress'}
             label={t('status.in_progress')}
             count={stats.progress}
-            tone="violet"
             onClick={() => {
               setFilterFlagged(false);
               setFilterStatus(filterStatus === 'in_progress' ? '' : 'in_progress');
@@ -601,7 +599,6 @@ export default function DashboardPage() {
             active={filterStatus === 'resolved'}
             label={t('status.resolved')}
             count={stats.resolved}
-            tone="emerald"
             onClick={() => {
               setFilterFlagged(false);
               setFilterOverdue(false);
@@ -612,6 +609,7 @@ export default function DashboardPage() {
           <div className="h-4 w-px bg-slate-200 mx-0.5 hidden sm:block" />
           <button
             type="button"
+            aria-pressed={filterFlagged}
             onClick={() => {
               setFilterFlagged((v) => {
                 const next = !v;
@@ -623,10 +621,10 @@ export default function DashboardPage() {
               });
               setPage(1);
             }}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold border transition cursor-pointer ${
+            className={`inline-flex min-h-10 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 text-xs font-semibold transition-colors cursor-pointer ${
               filterFlagged
-                ? 'bg-rose-600 text-white border-rose-600'
-                : 'bg-white text-slate-600 border-slate-200 hover:border-rose-300'
+                ? 'bg-rose-50 text-rose-800'
+                : 'text-slate-600 hover:bg-slate-100'
             }`}
           >
             <Flag className="w-3 h-3" />
@@ -634,6 +632,7 @@ export default function DashboardPage() {
           </button>
           <button
             type="button"
+            aria-pressed={filterOverdue}
             onClick={() => {
               setFilterOverdue((v) => {
                 const next = !v;
@@ -645,10 +644,10 @@ export default function DashboardPage() {
               });
               setPage(1);
             }}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold border transition cursor-pointer ${
+            className={`inline-flex min-h-10 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 text-xs font-semibold transition-colors cursor-pointer ${
               filterOverdue
-                ? 'bg-amber-600 text-white border-amber-600'
-                : 'bg-white text-slate-600 border-slate-200 hover:border-amber-300'
+                ? 'bg-amber-50 text-amber-900'
+                : 'text-slate-600 hover:bg-slate-100'
             }`}
           >
             <AlertTriangle className="w-3 h-3" />
@@ -689,60 +688,48 @@ export default function DashboardPage() {
       </div>
 
       {/* Search, Ward Filter & Utilities Bar */}
-      <div className="civic-queue-filters px-5 py-2 bg-[#f2f5fb] flex items-center gap-2 flex-wrap shrink-0">
+      <div className="civic-queue-filters relative z-20 flex shrink-0 flex-wrap items-center gap-2 px-5 py-2">
         <div className="w-full min-w-0 lg:w-auto lg:min-w-[235px] lg:max-w-lg lg:flex-1">
           <SearchField label={t('staff.search')} placeholder={t('staff.searchHint')} value={search} onChange={setSearch}
             onSubmit={() => { setSettledSearch(search.trim()); setPage(1); }} />
         </div>
 
-        <select
-          aria-label={t('staff.byCategory')}
-          value={filterCategory}
-          onChange={(e) => {
-            setFilterCategory(e.target.value);
-            setPage(1);
-          }}
-          className="bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-700"
-        >
-          <option value="">{t('feed.allCategories')}</option>
-          {CATEGORIES.map((c) => (
-            <option key={c.id} value={c.id}>
-              {getCategoryLabel(c.id)}
-            </option>
-          ))}
-        </select>
-
-        {!isWardOfficer && (
-          <select
-            aria-label={t('staff.byWard')}
-            value={filterAuthority}
-            onChange={(e) => {
-              setFilterAuthority(e.target.value);
-              setPage(1);
-            }}
-            className="bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-700 max-w-[190px]"
-          >
-            <option value="">{t('staff.allWards')}</option>
-            <option value="unassigned">{t('staff.unassignedOnly')}</option>
-            {authorities.map((a) => (
-              <option key={a._id} value={a._id}>
-                {a.name}
-              </option>
-            ))}
-          </select>
-        )}
-
-        <select
-          aria-label={t('staff.sort')}
-          value={sortBy}
-          onChange={(e) => { setSortBy(e.target.value); setPage(1); }}
-          className="bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-700"
-        >
-          <option value="newest">{t('staff.newest')}</option>
-          <option value="priority">{t('staff.prioritySort')}</option>
-          <option value="upvotes">{t('staff.votesSort')}</option>
-          <option value="oldest">{t('staff.oldest')}</option>
-        </select>
+        <details className="atlas-queue-options group relative max-w-full" onKeyDown={(event) => {
+          if (event.key === 'Escape' && event.currentTarget.open && event.target.tagName !== 'SELECT') {
+            event.currentTarget.open = false;
+            event.currentTarget.querySelector('summary')?.focus();
+          }
+        }}>
+          <summary className="civic-button civic-button--secondary cursor-pointer list-none [&::-webkit-details-marker]:hidden">
+            {t('staff.moreFilters')}
+            <ChevronDown size={14} aria-hidden="true" className="group-open:rotate-180" />
+          </summary>
+          <div className="atlas-queue-options-panel absolute z-30 mt-1 grid w-56 max-w-[calc(100vw-1.5rem)] gap-2 rounded-xl border border-slate-200 bg-white p-3 shadow-lg">
+            <select aria-label={t('staff.byCategory')} value={filterCategory}
+              onChange={(event) => { setFilterCategory(event.target.value); setPage(1); }}
+              className="w-full rounded-lg border bg-white px-2 py-2 text-sm">
+              <option value="">{t('feed.allCategories')}</option>
+              {CATEGORIES.map(({ id }) => <option key={id} value={id}>{getCategoryLabel(id)}</option>)}
+            </select>
+            {!isWardOfficer && (
+              <select aria-label={t('staff.byWard')} value={filterAuthority}
+                onChange={(event) => { setFilterAuthority(event.target.value); setPage(1); }}
+                className="w-full rounded-lg border bg-white px-2 py-2 text-sm">
+                <option value="">{t('staff.allWards')}</option>
+                <option value="unassigned">{t('staff.unassignedOnly')}</option>
+                {authorities.map(({ _id, name }) => <option key={_id} value={_id}>{name}</option>)}
+              </select>
+            )}
+            <select aria-label={t('staff.sort')} value={sortBy}
+              onChange={(event) => { setSortBy(event.target.value); setPage(1); }}
+              className="w-full rounded-lg border bg-white px-2 py-2 text-sm">
+              <option value="newest">{t('staff.newest')}</option>
+              <option value="priority">{t('staff.prioritySort')}</option>
+              <option value="upvotes">{t('staff.votesSort')}</option>
+              <option value="oldest">{t('staff.oldest')}</option>
+            </select>
+          </div>
+        </details>
 
         {loadError && <p role="alert" className="w-full rounded-lg bg-red-50 px-3 py-2 text-sm text-red-800">{loadError} <button type="button" onClick={() => fetchReports(true)} className="font-bold underline">{t('myReports.retry')}</button></p>}
         {search.trim() && !loadError && <p role="status" className="w-full text-sm text-slate-600 lg:w-auto">
@@ -1450,13 +1437,13 @@ export default function DashboardPage() {
   );
 }
 
-function FilterChip({ active, label, count, tone = 'green', onClick }) {
+function FilterChip({ active, label, count, onClick }) {
   return (
     <button
       type="button"
       onClick={onClick}
       aria-pressed={active}
-      className={`civic-metric atlas-metric-${tone} shrink-0 cursor-pointer whitespace-nowrap border text-xs font-bold`}
+      className="civic-metric shrink-0 cursor-pointer whitespace-nowrap border text-xs font-semibold"
     >
       <strong className="tabular-nums">{count}</strong>
       <span>{label}</span>
