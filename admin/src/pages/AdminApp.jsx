@@ -8,6 +8,7 @@ import LeaderboardPage from './LeaderboardPage';
 import AuthoritiesPage from './AuthoritiesPage';
 import UsersPage from './UsersPage';
 import { useAuth } from '../context/AuthContext';
+import { useLanguage } from '../context/LanguageContext';
 
 const AnalyticsPage = lazy(() => import('./AnalyticsPage'));
 
@@ -17,19 +18,20 @@ function SuperAdminAccess() {
 }
 
 function SuperAdminHome() {
+  const { t } = useLanguage();
   return (
     <section className="h-full overflow-y-auto px-5 py-8 sm:px-8">
       <div className="mx-auto max-w-5xl">
         <div className="atlas-workspace-intro">
           <div>
-            <h1 className="civic-page-heading">Super-admin workspace</h1>
-            <p className="civic-subtitle mt-2 max-w-lg">Set up ward boundaries and manage which staff accounts can access each queue.</p>
+            <h1 className="civic-page-heading">{t('nav.superAdmin')}</h1>
+            <p className="civic-subtitle mt-2 max-w-lg">{t('staff.superIntro')}</p>
           </div>
         </div>
         <div className="mt-7 grid gap-4 sm:grid-cols-2">
           {[
-            { to: 'authorities', title: 'Wards and authorities', detail: 'Manage the boundaries and departments used to route citizen reports.', icon: Map },
-            { to: 'users', title: 'Users and officers', detail: 'Create staff accounts, assign officers to wards, and manage account access.', icon: Users },
+            { to: 'authorities', title: t('staff.teams'), detail: t('staff.teamsIntro'), icon: Map },
+            { to: 'users', title: t('staff.people'), detail: t('staff.peopleIntro'), icon: Users },
           ].map(({ to, title, detail, icon: Icon }) => (
             <Link key={to} to={to} className="atlas-settings-card civic-panel civic-panel--interactive p-6">
               <div className="flex items-start justify-between gap-3">

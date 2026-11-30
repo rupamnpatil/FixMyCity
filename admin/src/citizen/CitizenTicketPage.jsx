@@ -31,7 +31,7 @@ export default function CitizenTicketPage() {
   const { id } = useParams();
   const navigate = useNavigate();
   const { user } = useAuth();
-  const { getCategoryLabel, getStatusLabel } = useLanguage();
+  const { t, locale, getCategoryLabel, getStatusLabel } = useLanguage();
   const { showToast, confirm } = useToast();
 
   const [report, setReport] = useState(null);
@@ -51,11 +51,11 @@ export default function CitizenTicketPage() {
       const res = await client.get(`/reports/${id}`);
       setReport(res.data?.report || null);
     } catch {
-      showToast('Unable to load ticket details.', 'error');
+      showToast(t('reportDetails.loadError'), 'error');
     } finally {
       setLoading(false);
     }
-  }, [id, showToast]);
+  }, [id, showToast, t]);
 
   useEffect(() => {
     fetchReport();
@@ -102,7 +102,7 @@ export default function CitizenTicketPage() {
           : prev
       );
     } catch (err) {
-      showToast(err.response?.data?.message || 'Unable to vote right now.', 'error');
+      showToast(err.response?.data?.message || t('citizenUI.voteError'), 'error');
     }
   };
 
@@ -117,9 +117,9 @@ export default function CitizenTicketPage() {
       setReport((previous) => previous ? { ...previous, hasFlagged: true } : previous);
       setFlagOpen(false);
       setFlagReason('');
-      showToast(res.data?.message || 'Flagged for review.', 'success');
+      showToast(res.data?.message || t('reportDetails.flagSent'), 'success');
     } catch (err) {
-      showToast(err.response?.data?.message || 'Failed to flag report.', 'error');
+      showToast(err.response?.data?.message || t('reportDetails.flagError'), 'error');
     } finally {
       setBusy(false);
     }
@@ -136,9 +136,9 @@ export default function CitizenTicketPage() {
       });
       setReport(res.data?.report);
       setEditOpen(false);
-      showToast('Report updated.', 'success');
+      showToast(t('reportDetails.updated'), 'success');
     } catch (err) {
-      showToast(err.response?.data?.message || 'Update failed.', 'error');
+      showToast(err.response?.data?.message || t('reportDetails.updateError'), 'error');
     } finally {
       setBusy(false);
     }
@@ -146,24 +146,24 @@ export default function CitizenTicketPage() {
 
   const handleWithdraw = async () => {
     const ok = await confirm({
-      title: 'Withdraw Report?',
-      message: 'Removing a submitted report will also reverse the +10 submission points.',
-      confirmLabel: 'Withdraw Report',
+      title: t('reportDetails.withdrawTitle'),
+      message: t('reportDetails.withdrawBody'),
+      confirmLabel: t('reportDetails.withdraw'),
       danger: true,
     });
     if (!ok) return;
     try {
       await client.delete(`/reports/${id}`);
-      showToast('Report withdrawn.', 'success');
+      showToast(t('reportDetails.withdrawn'), 'success');
       navigate('/app/my-reports', { replace: true });
     } catch (err) {
-      showToast(err.response?.data?.message || 'Cannot withdraw report.', 'error');
+      showToast(err.response?.data?.message || t('reportDetails.withdrawError'), 'error');
     }
   };
 
   const handleReopen = async (e) => {
     e.preventDefault();
-    if (reopenReason.trim().length < 5) return showToast('Enter a reason of at least five characters.', 'error');
+    if (reopenReason.trim().length < 5) return showToast(t('reportDetails.reasonShort'), 'error');
     setBusy(true);
     try {
       const res = await client.post(`/reports/${id}/reopen`, {
@@ -172,9 +172,9 @@ export default function CitizenTicketPage() {
       setReport(res.data?.report);
       setReopenOpen(false);
       setReopenReason('');
-      showToast('Ticket reopened and sent back to the ward queue.', 'success');
+      showToast(t('reportDetails.reopened'), 'success');
     } catch (err) {
-      showToast(err.response?.data?.message || 'Unable to reopen ticket.', 'error');
+      showToast(err.response?.data?.message || t('reportDetails.reopenError'), 'error');
     } finally {
       setBusy(false);
     }
@@ -183,7 +183,7 @@ export default function CitizenTicketPage() {
   if (loading) {
     return (
       <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center text-sm text-slate-500">
-        Loading ticket details...
+        {t('reportDetails.loading')}
       </div>
     );
   }
@@ -191,9 +191,9 @@ export default function CitizenTicketPage() {
   if (!report) {
     return (
       <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center space-y-3">
-        <p className="text-sm font-bold text-slate-700">Report not found.</p>
+        <p className="text-sm font-bold text-slate-700">{t('reportDetails.missing')}</p>
         <Link to="/app/feed" className="text-xs font-extrabold text-[#0F766E] hover:underline">
-          Back to Feed
+          {t('reportDetails.back')}
         </Link>
       </div>
     );
@@ -216,7 +216,7 @@ export default function CitizenTicketPage() {
         className="inline-flex items-center gap-1.5 text-xs font-extrabold text-slate-600 hover:text-[#0B1F3A] cursor-pointer"
       >
         <ArrowLeft className="w-4 h-4" />
-        <span>Back</span>
+        <span>{t('common.back')}</span>
       </button>
 
       <div className="civic-panel overflow-hidden">
@@ -253,7 +253,7 @@ export default function CitizenTicketPage() {
                 type="button"
                 onClick={handleUpvote}
                 disabled={isOwner}
-                title={isOwner ? 'You cannot upvote your own report' : undefined}
+                title={isOwner ? t('citizenUI.ownVote') : undefined}
                 className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-extrabold border cursor-pointer transition ${
                   report.hasUpvoted
                     ? 'bg-[#0F766E] text-white border-[#0F766E]'
@@ -261,14 +261,14 @@ export default function CitizenTicketPage() {
                 }`}
               >
                 <ThumbsUp className="w-3.5 h-3.5" />
-                <span>{report.hasUpvoted ? 'Upvoted' : 'Upvote'} ({count})</span>
+                <span>{report.hasUpvoted ? t('reportDetails.voted') : t('reportDetails.vote')} ({count})</span>
               </button>
               <button
                 type="button"
                 onClick={() => setFlagOpen(true)}
-                aria-label="Flag report"
+                aria-label={t('reportDetails.flag')}
                 className="p-2 rounded-xl border border-slate-200 text-slate-500 hover:text-rose-600 hover:border-rose-200 cursor-pointer"
-                title="Flag abusive or spam report"
+                title={t('reportDetails.flag')}
               >
                 <Flag className="w-4 h-4" />
               </button>
@@ -280,20 +280,20 @@ export default function CitizenTicketPage() {
           <div className="grid sm:grid-cols-2 gap-3 text-xs bg-slate-50 p-4 rounded-xl border border-slate-200">
             <div className="space-y-1">
               <p className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
-                Location
+                {t('reportDetails.location')}
               </p>
               <p className="font-bold text-slate-800 flex items-start gap-1.5">
                 <MapPin className="w-4 h-4 text-[#0F766E] shrink-0 mt-0.5" />
-                <span>{report.address || 'Coordinates pinned on map'}</span>
+                <span>{report.address || t('reportDetails.onMap')}</span>
               </p>
             </div>
 
             <div className="space-y-1">
               <p className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
-                Reporter &amp; Assigned Ward
+                {t('reportDetails.who')}
               </p>
               <p className="font-bold text-slate-800 flex items-center gap-1.5">
-                <span>{report.reporterId?.name || 'Citizen'}</span>
+                <span>{report.reporterId?.name || t('reportDetails.resident')}</span>
                 {(report.reporterId?.isEmailVerified || report.reporterId?.isPhoneVerified) && (
                   <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
                 )}
@@ -325,7 +325,7 @@ export default function CitizenTicketPage() {
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-extrabold text-slate-800 cursor-pointer"
                   >
                     <Edit3 className="w-3.5 h-3.5" />
-                    <span>Edit Report</span>
+                    <span>{t('reportDetails.edit')}</span>
                   </button>
                   <button
                     type="button"
@@ -333,7 +333,7 @@ export default function CitizenTicketPage() {
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-xs font-extrabold text-rose-700 cursor-pointer"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
-                    <span>Withdraw</span>
+                    <span>{t('reportDetails.withdraw')}</span>
                   </button>
                 </>
               )}
@@ -344,7 +344,7 @@ export default function CitizenTicketPage() {
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-xs font-extrabold text-amber-800 border border-amber-200 cursor-pointer"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
-                  <span>Not Fixed? Reopen Ticket</span>
+                  <span>{t('reportDetails.reopenAsk')}</span>
                 </button>
               )}
             </div>
@@ -376,7 +376,7 @@ export default function CitizenTicketPage() {
           {Array.isArray(report.corroborations) && report.corroborations.length > 0 && (
             <div>
               <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-500 mb-2">
-                Citizen Corroborations ({report.corroborations.length})
+                {t('reportDetails.extras', { count: report.corroborations.length })}
               </h3>
               <div className="grid sm:grid-cols-2 gap-3">
                 {report.corroborations.map((c, idx) => (
@@ -387,7 +387,7 @@ export default function CitizenTicketPage() {
                     {c.photoUrl && (
                       <img
                         src={c.photoUrl}
-                        alt="Corroboration"
+                        alt={t('reportDetails.extraPhoto')}
                         className="w-16 h-16 rounded-lg object-cover shrink-0"
                       />
                     )}
@@ -396,7 +396,7 @@ export default function CitizenTicketPage() {
                         {c.description}
                       </p>
                       <p className="text-[10px] text-slate-400 mt-1">
-                        {new Date(c.createdAt).toLocaleDateString('en-IN')}
+                        {new Date(c.createdAt).toLocaleDateString(locale)}
                       </p>
                     </div>
                   </div>
@@ -408,7 +408,7 @@ export default function CitizenTicketPage() {
           {/* Audit Timeline */}
           <div>
             <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-500 mb-3">
-              Resolution Timeline
+              {t('reportDetails.history')}
             </h3>
             <div className="space-y-3 border-l-2 border-slate-200 pl-4 ml-1">
               {(report.statusHistory || []).map((h, i) => (
@@ -422,7 +422,7 @@ export default function CitizenTicketPage() {
                   </p>
                   {h.note && <p className="text-xs text-slate-600">{h.note}</p>}
                   <p className="text-[10px] text-slate-400">
-                    {new Date(h.timestamp).toLocaleString('en-IN')}
+                    {new Date(h.timestamp).toLocaleString(locale)}
                   </p>
                 </div>
               ))}
@@ -438,7 +438,7 @@ export default function CitizenTicketPage() {
             onSubmit={handleSaveEdit}
             className="bg-white rounded-2xl max-w-md w-full p-5 space-y-3 shadow-2xl"
           >
-            <h3 className="text-sm font-black text-[#0B1F3A]">Edit Submitted Report</h3>
+            <h3 className="text-sm font-black text-[#0B1F3A]">{t('reportDetails.edit')}</h3>
             <select
               value={editCategory}
               onChange={(e) => setEditCategory(e.target.value)}
@@ -454,7 +454,7 @@ export default function CitizenTicketPage() {
               type="text"
               value={editAddr}
               onChange={(e) => setEditAddr(e.target.value)}
-              placeholder="Address / Landmark"
+              placeholder={t('reportForm.addressLabel')}
               className="w-full border border-slate-300 rounded-xl px-3 py-2 text-xs"
             />
             <textarea
@@ -470,14 +470,14 @@ export default function CitizenTicketPage() {
                 onClick={() => setEditOpen(false)}
                 className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold cursor-pointer"
               >
-                Cancel
+                {t('common.cancel')}
               </button>
               <button
                 type="submit"
                 disabled={busy}
                 className="px-4 py-2 rounded-xl bg-[#0B1F3A] text-white text-xs font-extrabold cursor-pointer"
               >
-                {busy ? 'Saving...' : 'Save Changes'}
+                {busy ? t('profileUI.saving') : t('common.save')}
               </button>
             </div>
           </form>
@@ -488,12 +488,12 @@ export default function CitizenTicketPage() {
       {flagOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
           <form onSubmit={handleFlag} role="dialog" aria-modal="true" aria-labelledby="flag-heading" className="w-full max-w-md space-y-4 rounded-2xl bg-white p-5 shadow-2xl">
-            <h2 id="flag-heading" className="text-lg font-bold">Flag this report</h2>
-            <label htmlFor="flag-reason" className="block text-sm font-semibold">Why should the moderation team review this report?</label>
+            <h2 id="flag-heading" className="text-lg font-bold">{t('reportDetails.flagTitle')}</h2>
+            <label htmlFor="flag-reason" className="block text-sm font-semibold">{t('reportDetails.flagWhy')}</label>
             <textarea id="flag-reason" autoFocus required maxLength={200} rows={3} value={flagReason} onChange={(event) => setFlagReason(event.target.value)} className="w-full rounded-lg border border-slate-300 p-3" />
             <div className="flex justify-end gap-2">
-              <button type="button" onClick={() => setFlagOpen(false)} className="rounded-lg border border-slate-300 px-4 py-2">Cancel</button>
-              <button type="submit" disabled={busy || !flagReason.trim()} className="rounded-lg bg-red-700 px-4 py-2 font-bold text-white disabled:opacity-50">Submit flag</button>
+              <button type="button" onClick={() => setFlagOpen(false)} className="rounded-lg border border-slate-300 px-4 py-2">{t('common.cancel')}</button>
+              <button type="submit" disabled={busy || !flagReason.trim()} className="rounded-lg bg-red-700 px-4 py-2 font-bold text-white disabled:opacity-50">{t('reportDetails.flagSubmit')}</button>
             </div>
           </form>
         </div>
@@ -504,14 +504,14 @@ export default function CitizenTicketPage() {
             onSubmit={handleReopen}
             className="bg-white rounded-2xl max-w-md w-full p-5 space-y-3 shadow-2xl"
           >
-            <h3 className="text-sm font-black text-[#0B1F3A]">Reopen Resolved Ticket</h3>
-            <p className="text-sm text-slate-600">The ward will review your reason. Resolution points are awarded only once.</p>
+            <h3 className="text-sm font-black text-[#0B1F3A]">{t('reportDetails.reopen')}</h3>
+            <p className="text-sm text-slate-600">{t('reportDetails.reopenBody')}</p>
             <textarea
               rows={3}
               required
               minLength={5}
               maxLength={250}
-              placeholder="Explain why the repair is still incomplete..."
+              placeholder={t('reportDetails.reopenPlaceholder')}
               value={reopenReason}
               onChange={(e) => setReopenReason(e.target.value)}
               className="w-full border border-slate-300 rounded-xl px-3 py-2 text-xs"
@@ -522,14 +522,14 @@ export default function CitizenTicketPage() {
                 onClick={() => setReopenOpen(false)}
                 className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold cursor-pointer"
               >
-                Cancel
+                {t('common.cancel')}
               </button>
               <button
                 type="submit"
                 disabled={busy}
                 className="px-4 py-2 rounded-xl bg-amber-600 text-white text-xs font-extrabold cursor-pointer"
               >
-                {busy ? 'Reopening...' : 'Reopen Ticket'}
+                {busy ? t('common.loading') : t('reportDetails.reopen')}
               </button>
             </div>
           </form>

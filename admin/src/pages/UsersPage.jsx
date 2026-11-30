@@ -12,6 +12,7 @@ import {
   ShieldAlert,
 } from 'lucide-react';
 import client from '../api/client';
+import { useLanguage } from '../context/LanguageContext';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import SkeletonList from '../components/SkeletonList';
@@ -24,6 +25,7 @@ export default function UsersPage() {
   const [users, setUsers] = useState([]);
   const [authorities, setAuthorities] = useState([]);
   const [loading, setLoading] = useState(true);
+  const { t } = useLanguage();
   const [search, setSearch] = useState('');
   const [roleFilter, setRoleFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
@@ -168,9 +170,9 @@ export default function UsersPage() {
       <div className="h-full flex items-center justify-center bg-[#F4F6F9] p-6">
         <div className="bg-white border border-slate-200 rounded-2xl p-8 max-w-md text-center space-y-2 shadow-sm">
           <ShieldAlert className="w-10 h-10 text-amber-600 mx-auto" />
-          <h2 className="text-sm font-extrabold text-[#0B1F3A]">Super Administrator Required</h2>
+          <h2 className="text-sm font-extrabold text-[#0B1F3A]">{t('staff.needsSuper')}</h2>
           <p className="text-xs text-slate-500">
-            User accounts and officer provisioning are restricted to city-wide Super Administrators.
+            Only super admins can add staff or manage these accounts.
           </p>
         </div>
       </div>
@@ -180,20 +182,20 @@ export default function UsersPage() {
   return (
     <div className="h-full overflow-y-auto p-4 sm:p-6">
       <div className="max-w-6xl mx-auto space-y-5">
-        <h1 className="civic-page-heading">Users and officers</h1>
+        <h1 className="civic-page-heading">{t('staff.people')}</h1>
         <div className="flex items-center justify-between flex-wrap gap-3">
           <div className="grid grid-cols-2 md:grid-cols-4 gap-3 flex-1">
-            <SummaryTile icon={Users} label="Total Accounts" value={stats.total} tone="navy" />
-            <SummaryTile icon={CheckCircle2} label="Verified" value={stats.verified} tone="emerald" />
-            <SummaryTile icon={ShieldCheck} label="Officers" value={stats.admins} tone="teal" />
-            <SummaryTile icon={UserX} label="Suspended" value={stats.suspended} tone="rose" />
+            <SummaryTile icon={Users} label={t('staff.accounts')} value={stats.total} tone="navy" />
+            <SummaryTile icon={CheckCircle2} label={t('staff.verified')} value={stats.verified} tone="emerald" />
+            <SummaryTile icon={ShieldCheck} label={t('staff.officers')} value={stats.admins} tone="teal" />
+            <SummaryTile icon={UserX} label={t('staff.suspended')} value={stats.suspended} tone="rose" />
           </div>
           <button
             onClick={() => setShowOfficerForm((v) => !v)}
             className="civic-button civic-button--primary shrink-0"
           >
             {showOfficerForm ? <X className="w-4 h-4" /> : <UserPlus className="w-4 h-4" />}
-            <span>{showOfficerForm ? 'Close Form' : 'Add Municipal Officer'}</span>
+            <span>{showOfficerForm ? t('staff.closeForm') : t('staff.staffAdd')}</span>
           </button>
         </div>
 
@@ -203,7 +205,7 @@ export default function UsersPage() {
             className="bg-white border border-slate-200 rounded-xl p-5 shadow-xs space-y-4"
           >
             <h2 className="text-xs font-extrabold uppercase tracking-wider text-[#0B1F3A]">
-              Provision New Municipal Officer Account
+              {t('staff.staffCreate')}
             </h2>
             <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
               <input
@@ -238,13 +240,13 @@ export default function UsersPage() {
                 onChange={(e) => setOfficerAuthorityId(e.target.value)}
                 className="bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs font-bold text-slate-700"
               >
-                <option value="" disabled>Choose a ward department</option>
+                <option value="" disabled>{t('staff.selectWard')}</option>
                 {authorities.map((a) => (
                   <option key={a._id} value={a._id}>
                     {a.name} ({a.department})
                   </option>
                 ))}
-                <option value="citywide">Citywide access (Super Admin)</option>
+                <option value="citywide">{t('staff.citywide')}</option>
               </select>
             </div>
             <button
@@ -273,18 +275,18 @@ export default function UsersPage() {
             onChange={(e) => setRoleFilter(e.target.value)}
             className="bg-slate-50 border border-slate-200 rounded-lg px-3 py-1.5 text-xs font-semibold text-slate-700"
           >
-            <option value="">All Roles</option>
-            <option value="citizen">Citizens Only</option>
-            <option value="admin">Municipal Officers</option>
+            <option value="">{t('staff.roleAll')}</option>
+            <option value="citizen">{t('staff.citizens')}</option>
+            <option value="admin">{t('staff.staffOnly')}</option>
           </select>
           <select
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
             className="bg-slate-50 border border-slate-200 rounded-lg px-3 py-1.5 text-xs font-semibold text-slate-700"
           >
-            <option value="">All Statuses</option>
-            <option value="active">Active</option>
-            <option value="suspended">Suspended</option>
+            <option value="">{t('staff.statuses')}</option>
+            <option value="active">{t('staff.active')}</option>
+            <option value="suspended">{t('staff.suspended')}</option>
           </select>
           <span className="ml-auto text-[11px] font-bold text-slate-500 tabular-nums">
             Showing {filtered.length} of {users.length}
@@ -305,12 +307,12 @@ export default function UsersPage() {
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="bg-slate-50 border-b border-slate-200 text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
-                    <th className="py-3 px-4">User</th>
-                    <th className="py-3 px-4">Role &amp; Ward</th>
-                    <th className="py-3 px-4">Verification</th>
-                    <th className="py-3 px-4">Activity</th>
-                    <th className="py-3 px-4">Status</th>
-                    <th className="py-3 px-4 text-right">Actions</th>
+                    <th className="py-3 px-4">{t('staff.user')}</th>
+                    <th className="py-3 px-4">{t('staff.roleWard')}</th>
+                    <th className="py-3 px-4">{t('staff.verification')}</th>
+                    <th className="py-3 px-4">{t('staff.activity')}</th>
+                    <th className="py-3 px-4">{t('staff.statusLabel')}</th>
+                    <th className="py-3 px-4 text-right">{t('staff.actions')}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-xs">
@@ -342,7 +344,7 @@ export default function UsersPage() {
                               onChange={(e) => handleAssignWard(u, e.target.value)}
                               className="mt-1.5 block bg-slate-50 border border-slate-200 rounded px-2 py-1 text-[11px] font-semibold text-slate-700"
                             >
-                              <option value="">All Zones (Super Admin)</option>
+                              <option value="">{t('staff.citywide')}</option>
                               {authorities.map((a) => (
                                 <option key={a._id} value={a._id}>
                                   {a.name}

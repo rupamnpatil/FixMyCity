@@ -236,7 +236,7 @@ exports.sendEmailOtp = async (req, res) => {
 exports.verifyEmailOtp = async (req, res) => {
   const { otp } = req.body;
   if (!otp) {
-    return res.status(400).json({ success: false, message: 'Please enter the 6-digit OTP' });
+    return res.status(400).json({ success: false, message: 'Enter the 6-digit code.' });
   }
 
   const user = await User.findById(req.user._id)
@@ -267,7 +267,7 @@ exports.verifyEmailOtp = async (req, res) => {
       message:
         user.emailOtpAttempts >= MAX_OTP_ATTEMPTS
           ? 'Too many invalid codes. Verification locked for 15 minutes.'
-          : 'Invalid or expired OTP',
+          : 'That code is wrong or has expired.',
     });
   }
 
@@ -400,7 +400,7 @@ exports.sendOtp = async (req, res) => {
   if (process.env.ENABLE_SMS_OTP !== 'true') {
     return res.status(403).json({
       success: false,
-      message: 'SMS OTP is disabled on this server. Please verify using your email address.',
+      message: 'Text message codes are unavailable. Confirm your email instead.',
     });
   }
 
@@ -425,7 +425,7 @@ exports.sendOtp = async (req, res) => {
   if (user.phoneOtpLockedUntil && user.phoneOtpLockedUntil > new Date()) {
     return res.status(429).json({
       success: false,
-      message: 'Too many failed attempts. Please wait 15 minutes before requesting a new OTP.',
+      message: 'Too many tries. Wait 15 minutes before asking for a new code.',
     });
   }
 
@@ -468,7 +468,7 @@ exports.sendOtp = async (req, res) => {
 exports.verifyOtp = async (req, res) => {
   const { otp } = req.body;
   if (!otp) {
-    return res.status(400).json({ success: false, message: 'Please enter the 6-digit OTP' });
+    return res.status(400).json({ success: false, message: 'Enter the 6-digit code.' });
   }
 
   const user = await User.findById(req.user._id)
@@ -499,7 +499,7 @@ exports.verifyOtp = async (req, res) => {
       message:
         user.phoneOtpAttempts >= MAX_OTP_ATTEMPTS
           ? 'Too many invalid codes. Verification locked for 15 minutes.'
-          : 'Invalid or expired OTP',
+          : 'That code is wrong or has expired.',
     });
   }
 
@@ -518,7 +518,7 @@ exports.verifyOtp = async (req, res) => {
     },
   });
   if (!verified.modifiedCount) {
-    return res.status(400).json({ success: false, message: 'Invalid or expired OTP' });
+    return res.status(400).json({ success: false, message: 'That code is wrong or has expired.' });
   }
   user.isPhoneVerified = true;
 

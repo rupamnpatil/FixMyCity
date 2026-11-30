@@ -23,15 +23,9 @@ async function refreshUserBadges(userId) {
 
   const reportCount = reports.length;
   const resolvedCount = reports.filter((r) => r.status === 'resolved').length;
-  const totalUpvotes = reports.reduce(
-    (sum, r) => sum + (typeof r.upvoteCount === 'number' ? r.upvoteCount : r.upvotes?.length || 0),
-    0
-  );
-  const maxUpvotes = reports.reduce(
-    (max, r) =>
-      Math.max(max, typeof r.upvoteCount === 'number' ? r.upvoteCount : r.upvotes?.length || 0),
-    0
-  );
+  const counts = reports.map((report) => Math.max(report.upvoteCount || 0, report.upvotes?.length || 0));
+  const totalUpvotes = counts.reduce((sum, count) => sum + count, 0);
+  const maxUpvotes = counts.reduce((max, count) => Math.max(max, count), 0);
 
   const stats = { reportCount, resolvedCount, totalUpvotes, maxUpvotes };
 
@@ -60,11 +54,9 @@ async function awardPoints(userId, amount) {
     await User.findByIdAndUpdate(userId, { $inc: { points: amount } });
     return;
   }
-  const user = await User.findById(userId).select('points');
-  if (!user) return;
-  const nextPoints = Math.max(0, (user.points || 0) + amount);
-  user.points = nextPoints;
-  await user.save();
+  await User.findByIdAndUpdate(userId, [
+    { $set: { points: { $max: [0, { $add: [{ $ifNull: ['$points', 0] }, amount] }] } } },
+  ], { updatePipeline: true });
 }
 
 module.exports = { refreshUserBadges, awardPoints, BADGE_RULES };

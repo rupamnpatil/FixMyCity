@@ -25,7 +25,7 @@ export default function CitizenProfilePage() {
   const handleSave = async (e) => {
     e.preventDefault();
     if (currPass && newPass && newPass.length < 8) {
-      return showToast('New password must be at least 8 characters.', 'error');
+      return showToast(t('authUI.shortPassword'), 'error');
     }
     setSaving(true);
     try {
@@ -46,9 +46,9 @@ export default function CitizenProfilePage() {
         setCurrPass('');
         setNewPass('');
       }
-      showToast(currPass && newPass ? 'Password changed. Your other sessions were signed out.' : 'Profile settings saved.', 'success');
+      showToast(currPass && newPass ? t('profileUI.passwordChanged') : t('profileUI.saved'), 'success');
     } catch (err) {
-      showToast(err.response?.data?.message || 'Unable to update profile.', 'error');
+      showToast(err.response?.data?.message || t('profileUI.saveError'), 'error');
     } finally {
       setSaving(false);
     }
@@ -60,7 +60,7 @@ export default function CitizenProfilePage() {
       logout();
       navigate('/login', { replace: true });
     } catch (err) {
-      showToast(err.response?.data?.message || 'Could not sign out other devices. Please try again.', 'error');
+      showToast(err.response?.data?.message || t('profileUI.signOutError'), 'error');
     }
   };
 
@@ -71,10 +71,10 @@ export default function CitizenProfilePage() {
     try {
       await client.delete('/users/me', { data: { password: deletePass } });
       logout();
-      showToast('Account deleted and civic records anonymized.', 'success');
+      showToast(t('profileUI.deleted'), 'success');
       navigate('/', { replace: true });
     } catch (err) {
-      showToast(err.response?.data?.message || 'Could not delete account.', 'error');
+      showToast(err.response?.data?.message || t('profileUI.deleteError'), 'error');
     } finally {
       setDeleting(false);
     }
@@ -115,11 +115,11 @@ export default function CitizenProfilePage() {
       {user?.phone && (user.smsVerificationAvailable || user.isPhoneVerified) && (
         <div className="civic-panel flex flex-wrap items-center justify-between gap-3 p-4">
           <div>
-            <p className="text-sm font-bold">{user.isPhoneVerified ? 'Phone verified' : 'Verify your phone number'}</p>
+            <p className="text-sm font-bold">{user.isPhoneVerified ? t('profileUI.phoneVerified') : t('profileUI.verifyPhone')}</p>
             <p className="mt-1 text-sm text-slate-600">{user.phone}</p>
           </div>
           {!user.isPhoneVerified && (
-            <Link to="/verify-otp?channel=sms" state={{ fromProfile: true }} className="civic-button civic-button--secondary">Verify by SMS</Link>
+            <Link to="/verify-otp?channel=sms" state={{ fromProfile: true }} className="civic-button civic-button--secondary">{t('profileUI.verifySms')}</Link>
           )}
         </div>
       )}
@@ -152,12 +152,12 @@ export default function CitizenProfilePage() {
       >
         <h2 className="text-xs font-extrabold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
           <KeyRound className="w-3.5 h-3.5" />
-          <span>Account Details &amp; Password</span>
+          <span>{t('profileUI.account')}</span>
         </h2>
 
         <div className="grid sm:grid-cols-2 gap-3">
           <div>
-            <label className="text-[10px] font-bold text-slate-500 block mb-1">Full Name</label>
+            <label className="text-[10px] font-bold text-slate-500 block mb-1">{t('authUI.name')}</label>
             <input
               type="text"
               required
@@ -167,8 +167,8 @@ export default function CitizenProfilePage() {
             />
           </div>
           <div>
-            <label className="text-[10px] font-bold text-slate-500 block mb-1">Phone</label>
-            <p className="mb-2 text-sm text-slate-600">Changing this number resets its verification.</p>
+            <label className="text-[10px] font-bold text-slate-500 block mb-1">{t('profileUI.phone')}</label>
+            <p className="mb-2 text-sm text-slate-600">{t('profileUI.phoneChanged')}</p>
             <input
               type="tel"
               value={phone}
@@ -181,7 +181,7 @@ export default function CitizenProfilePage() {
         <div className="grid sm:grid-cols-2 gap-3">
           <div>
             <label className="text-[10px] font-bold text-slate-500 block mb-1">
-              Current Password (optional)
+              {t('profileUI.current')}
             </label>
             <input
               type="password"
@@ -193,7 +193,7 @@ export default function CitizenProfilePage() {
           </div>
           <div>
             <label className="text-[10px] font-bold text-slate-500 block mb-1">
-              New Password (min 8)
+              {t('profileUI.next')}
             </label>
             <input
               type="password"
@@ -211,7 +211,7 @@ export default function CitizenProfilePage() {
           disabled={saving}
           className="px-5 py-2.5 rounded-xl bg-[#0B1F3A] text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
         >
-          {saving ? 'Saving...' : 'Save Account Settings'}
+          {saving ? t('profileUI.saving') : t('common.save')}
         </button>
       </form>
 
@@ -224,7 +224,7 @@ export default function CitizenProfilePage() {
             className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-slate-300 text-xs font-extrabold text-slate-700 hover:bg-slate-50 cursor-pointer"
           >
             <LogOut className="w-3.5 h-3.5" />
-            <span>Sign Out All Devices</span>
+            <span>{t('profileUI.signOutAll')}</span>
           </button>
 
           <button
@@ -255,7 +255,7 @@ export default function CitizenProfilePage() {
               required
               value={deletePass}
               onChange={(e) => setDeletePass(e.target.value)}
-              placeholder="Enter current password to confirm"
+              placeholder={t('profileUI.confirmPassword')}
               className="w-full border border-slate-300 rounded-xl px-3 py-2 text-xs"
             />
             <div className="flex justify-end gap-2">
@@ -264,14 +264,14 @@ export default function CitizenProfilePage() {
                 onClick={() => setDeleteOpen(false)}
                 className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold cursor-pointer"
               >
-                Cancel
+                {t('common.cancel')}
               </button>
               <button
                 type="submit"
                 disabled={deleting}
                 className="px-4 py-2 rounded-xl bg-rose-600 text-white text-xs font-extrabold cursor-pointer"
               >
-                {deleting ? 'Deleting...' : 'Confirm Delete'}
+                {deleting ? t('profileUI.deleting') : t('profileUI.confirmDelete')}
               </button>
             </div>
           </form>

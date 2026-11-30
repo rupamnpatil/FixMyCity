@@ -485,7 +485,28 @@ test('upvoteReport prevents self-voting on own report', async () => {
   Report.findById = origFindById;
 
   assert.equal(res.statusCode, 400);
-  assert.match(res.body.message, /cannot upvote your own/i);
+  assert.match(res.body.message, /vote for your own report/i);
+});
+
+test('personal rewards count saved votes and extra photos separately from new reports', async (t) => {
+  const userId = '64d000000000000000000001';
+  const ownReports = [{ status: 'submitted', upvoteCount: 0, upvotes: ['v1', 'v2'] }];
+  t.mock.method(User, 'findById', async () => ({ points: 10, badges: ['first_reporter'] }));
+  t.mock.method(Report, 'find', () => ({
+    select: () => ({ lean: async () => ownReports }),
+    sort: () => ({ limit: async () => [] }),
+  }));
+  const votes = t.mock.method(Report, 'countDocuments', async () => 3);
+  const photos = t.mock.method(Report, 'aggregate', async () => [{ total: 2 }]);
+
+  const res = makeRes();
+  await userController.getMyStats({ user: { _id: userId } }, res);
+  assert.deepEqual(votes.mock.calls[0].arguments[0], { upvotes: userId });
+  assert.deepEqual(photos.mock.calls[0].arguments[0][2], { $match: { 'corroborations.userId': userId } });
+  assert.deepEqual(res.body.stats, {
+    reportCount: 1, resolvedCount: 0, totalUpvotes: 2, maxUpvotes: 2, votesGiven: 3, photosAdded: 2,
+  });
+  assert.equal(res.body.points, 10);
 });
 
 test('updateStatus enforces resolution note and proof photo before resolving', async () => {
@@ -515,7 +536,7 @@ test('updateStatus enforces resolution note and proof photo before resolving', a
   await reportController.updateStatus(reqMissingPhoto, resMissingPhoto);
   Report.findById = origFindById;
   assert.equal(resMissingPhoto.statusCode, 400);
-  assert.match(resMissingPhoto.body.message, /proof photo/i);
+  assert.match(resMissingPhoto.body.message, /photo of the finished repair/i);
 });
 
 test('deleteMyAccount rejects deletion without current password confirmation', async () => {

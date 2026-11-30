@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Trophy, Award, CheckCircle2 } from 'lucide-react';
 import client from '../api/client';
+import { useLanguage } from '../context/LanguageContext';
 import SkeletonList from '../components/SkeletonList';
 import { motion, useReducedMotion } from 'framer-motion';
 
@@ -22,6 +23,7 @@ const RANK_ACCENTS = [
 ];
 
 export default function LeaderboardPage() {
+  const { t } = useLanguage();
   const [leaders, setLeaders] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
@@ -43,7 +45,7 @@ export default function LeaderboardPage() {
   return (
     <div className="h-full overflow-y-auto p-4 sm:p-6">
       <div className="max-w-4xl mx-auto space-y-6">
-        <h1 className="civic-page-heading">Citizen rankings</h1>
+        <h1 className="civic-page-heading">{t('nav.rankings')}</h1>
         {loading ? (
           <SkeletonList count={5} heightClass="h-16" />
         ) : error ? (
@@ -101,10 +103,10 @@ export default function LeaderboardPage() {
             <div className="bg-white rounded-xl border border-slate-200 overflow-hidden shadow-xs">
               <div className="px-5 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between text-[10px] font-extrabold text-slate-500 uppercase tracking-wider">
                 <div className="flex items-center gap-4">
-                  <span className="w-8 text-center">Rank</span>
-                  <span>Citizen Details</span>
+                  <span className="w-8 text-center">{t('staff.rank')}</span>
+                  <span>{t('staff.citizen')}</span>
                 </div>
-                <span>Civic Karma</span>
+                <span>{t('rewards.pointsLabel')}</span>
               </div>
 
               {leaders.map((u, idx) => {

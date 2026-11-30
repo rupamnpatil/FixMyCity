@@ -156,7 +156,7 @@ export default function CitizenReportPage() {
 
   const handleUseGps = () => {
     if (!navigator.geolocation) {
-      return showToast('Geolocation is not supported by your browser.', 'error');
+      return showToast(t('citizenUI.browserLocation'), 'error');
     }
     const revision = ++pinRevision.current;
     navigator.geolocation.getCurrentPosition(
@@ -165,12 +165,12 @@ export default function CitizenReportPage() {
         const next = [pos.coords.latitude, pos.coords.longitude];
         choosePosition(next);
         setFlyTarget(next);
-        showToast('GPS location locked. Drag the pin if fine-tuning is needed.', 'success');
+        showToast(t('citizenUI.located'), 'success');
       },
       () => {
         if (revision !== pinRevision.current) return;
         showToast(
-          'Unable to fetch browser GPS (requires HTTPS & location permission). Drag the pin or search below.',
+          t('citizenUI.locateError'),
           'error'
         );
       },
@@ -214,10 +214,10 @@ export default function CitizenReportPage() {
     setSubmitting(true);
     try {
       await client.post(`/reports/${nearbyMatch._id}/upvote`);
-      showToast('Upvoted existing issue! Redirecting to ticket...', 'success');
+      showToast(t('citizenUI.voteSaved'), 'success');
       navigate(`/app/ticket/${nearbyMatch._id}`);
     } catch (err) {
-      showToast(err.response?.data?.message || 'Unable to upvote.', 'error');
+      showToast(err.response?.data?.message || t('citizenUI.voteError'), 'error');
     } finally {
       setSubmitting(false);
     }
@@ -231,10 +231,10 @@ export default function CitizenReportPage() {
       return showToast(t('reportForm.pinRequired'), 'error');
     }
     if (!photoFile) {
-      return showToast('Please capture or choose a photo first.', 'error');
+      return showToast(t('citizenUI.photoFirst'), 'error');
     }
     if (!description.trim()) {
-      return showToast('Please describe the civic issue.', 'error');
+      return showToast(t('citizenUI.describe'), 'error');
     }
     setSubmitting(true);
     try {
@@ -249,13 +249,13 @@ export default function CitizenReportPage() {
       const res = await client.post('/reports', fd);
       showToast(
         res.data?.merged
-          ? res.data.message || 'Corroboration added to nearby ticket!'
+          ? res.data.message || t('citizenUI.photoAdded')
           : 'Report submitted and routed!',
         'success'
       );
       navigate(`/app/ticket/${res.data.report._id}`, { replace: true });
     } catch (err) {
-      showToast(err.response?.data?.message || 'Submission failed.', 'error');
+      showToast(err.response?.data?.message || t('citizenUI.submitError'), 'error');
     } finally {
       setSubmitting(false);
     }
@@ -373,7 +373,7 @@ export default function CitizenReportPage() {
           </div>
         </div>
 
-        <LocationSearch label="Search for a report location" inputRef={locationSearchInput} autocomplete onSelect={(result) => {
+        <LocationSearch label={t('citizenUI.mapSearch')} inputRef={locationSearchInput} autocomplete onSelect={(result) => {
           const next = [result.lat, result.lng];
           choosePosition(next, result.label);
           setFlyTarget(next);
@@ -438,7 +438,7 @@ export default function CitizenReportPage() {
               className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-extrabold cursor-pointer"
             >
               <ThumbsUp className="w-3.5 h-3.5" />
-              <span>{nearbyMatch.hasUpvoted || nearbyMatch.reporterId?._id === (user.id || user._id) ? 'View existing ticket' : 'Upvote existing ticket'}</span>
+              <span>{nearbyMatch.hasUpvoted || nearbyMatch.reporterId?._id === (user.id || user._id) ? t('citizenUI.seeExisting') : t('citizenUI.voteExisting')}</span>
             </button>
           </div>
         )}
@@ -468,7 +468,7 @@ export default function CitizenReportPage() {
         className="civic-report-submit civic-button civic-button--primary w-full disabled:opacity-50"
       >
         <Send className="w-4 h-4" />
-        <span>{submitting ? 'Uploading & Auto-Routing...' : nearbyMatch ? 'Submit as corroboration' : t('reportForm.submitBtn')}</span>
+        <span>{t(submitting ? 'reportForm.sending' : nearbyMatch ? 'reportForm.addPhotoToReport' : 'reportForm.submitBtn')}</span>
       </button>
     </form>
   );

@@ -234,17 +234,17 @@ exports.createReport = async (req, res) => {
       success: true,
       merged: true,
       message: awardedUpvote
-        ? 'Similar report found nearby — your photo and upvote were added.'
-        : 'Similar report found nearby — your evidence photo and note were added.',
+        ? 'Your photo and vote were added to a similar report nearby.'
+        : 'Your photo and note were added to a similar report nearby.',
       report: sanitizeReportForPublic(populatedDup || duplicate, req.user._id),
     });
   }
 
   const routingNote = authority
-    ? `Auto-routed to ${authority.name} (${authority.department})${reason === 'general_fallback' ? ` for ${department} intake` : ''}`
+    ? `Sent to ${authority.name} (${authority.department})${reason === 'general_fallback' ? ` because no ${department} team covers this spot` : ''}.`
     : reason === 'no_department'
-      ? `Awaiting manual routing. No ${department} or General coverage at this location.`
-      : 'Awaiting manual routing. The location is outside configured service boundaries.';
+      ? `Waiting for staff to pick a team. The ${department} and general teams do not cover this spot.`
+      : 'Waiting for staff to pick a team. No teams cover this spot yet.';
 
   const report = await Report.create({
     reporterId: req.user._id,
@@ -724,7 +724,7 @@ exports.updateStatus = async (req, res) => {
     if (!req.file) {
       return res.status(400).json({
         success: false,
-        message: 'A proof photo is required before marking a report as resolved.',
+        message: 'Add a photo of the finished repair before marking this report resolved.',
       });
     }
   }
@@ -948,44 +948,35 @@ exports.upvoteReport = async (req, res) => {
   if (meta.reporterId && String(meta.reporterId) === String(req.user._id)) {
     return res.status(400).json({
       success: false,
-      message: 'You cannot upvote your own report.',
+      message: 'You can’t vote for your own report.',
     });
   }
 
-  let upvoted = false;
-  let updated = await Report.findOneAndUpdate(
-    { _id: req.params.id, upvotes: { $ne: req.user._id } },
-    { $addToSet: { upvotes: req.user._id } },
+  const voter = req.user._id;
+  const votes = { $ifNull: ['$upvotes', []] };
+  const updated = await Report.findOneAndUpdate(
+    { _id: req.params.id },
+    [
+      { $set: { upvotes: { $cond: [
+        { $in: [voter, votes] },
+        { $setDifference: [votes, [voter]] },
+        { $setUnion: [votes, [voter]] },
+      ] } } },
+      { $set: { upvoteCount: { $size: '$upvotes' } } },
+    ],
     {
+      updatePipeline: true,
       returnDocument: 'after',
       projection: { upvoteCount: 1, upvotes: 1, authorityId: 1, reporterId: 1 },
     }
   );
 
-  if (updated) {
-    upvoted = true;
-    if (updated.reporterId) {
-      await awardPoints(updated.reporterId, 5);
-      await refreshUserBadges(updated.reporterId);
-    }
-  } else {
-    updated = await Report.findOneAndUpdate(
-      { _id: req.params.id, upvotes: req.user._id },
-      { $pull: { upvotes: req.user._id } },
-      {
-        returnDocument: 'after',
-        projection: { upvoteCount: 1, upvotes: 1, authorityId: 1, reporterId: 1 },
-      }
-    );
-    if (!updated) return res.status(404).json({ success: false, message: 'Not found' });
-    if (updated.reporterId) {
-      await awardPoints(updated.reporterId, -5);
-    }
-  }
-
-  const finalCount = Array.isArray(updated.upvotes) ? updated.upvotes.length : 0;
-  if (updated.upvoteCount !== finalCount) {
-    await Report.updateOne({ _id: updated._id }, { $set: { upvoteCount: finalCount } });
+  if (!updated) return res.status(404).json({ success: false, message: 'Report not found.' });
+  const upvoted = updated.upvotes.some((id) => String(id) === String(voter));
+  const finalCount = updated.upvoteCount;
+  if (updated.reporterId) {
+    await awardPoints(updated.reporterId, upvoted ? 5 : -5);
+    if (upvoted) await refreshUserBadges(updated.reporterId);
   }
 
   const io = req.app.get('io');

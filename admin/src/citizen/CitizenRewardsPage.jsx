@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { Award, Trophy, ShieldCheck } from 'lucide-react';
+import { Award, Trophy, ShieldCheck, RefreshCw } from 'lucide-react';
 import client from '../api/client';
 import { useAuth } from '../context/AuthContext';
+import { useLanguage } from '../context/LanguageContext';
 import useSocket from '../hooks/useSocket';
 
 const milestones = {
@@ -12,85 +13,121 @@ const milestones = {
   trending: ['maxUpvotes', 20],
   verified: ['resolvedCount', 1],
 };
+const activity = [
+  ['reports', 'reportCount'],
+  ['resolved', 'resolvedCount'],
+  ['votesGiven', 'votesGiven'],
+  ['votesReceived', 'totalUpvotes'],
+  ['photosAdded', 'photosAdded'],
+];
 
 export default function CitizenRewardsPage() {
   const [stats, setStats] = useState(null);
   const [leaderboard, setLeaderboard] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
+  const [rankingsError, setRankingsError] = useState(false);
   const [unlocked, setUnlocked] = useState([]);
   const dialog = useRef(null);
+  const request = useRef(null);
   const { user } = useAuth();
+  const { t, locale } = useLanguage();
   const accountId = user?.id || user?._id;
+  const number = (count) => Number.isFinite(count) ? count.toLocaleString(locale) : '—';
+  const badgeLabel = (badge) => milestones[badge.id] ? t(`rewards.${badge.id}`) : badge.label;
 
-  const load = useCallback(() => {
+  const load = useCallback(async () => {
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
+    setLoading(true);
     setError(false);
-    Promise.all([client.get('/users/me/stats'), client.get('/users/leaderboard')])
-      .then(([sRes, lRes]) => {
-        setStats(sRes.data || null);
-        setLeaderboard(lRes.data?.leaderboard || []);
-        if (accountId) {
+    setRankingsError(false);
+    const options = { signal: controller.signal };
+    const [personal, rankings] = await Promise.allSettled([
+      client.get('/users/me/stats', options).then(({ data }) => {
+        if (controller.signal.aborted) return;
+        if (!data?.stats) throw new Error('Missing reward stats');
+        setStats(data);
+        if (!accountId) return;
+        try {
           const key = `fixmycity.badges.${accountId}`;
           const previous = sessionStorage.getItem(key);
-          const earned = sRes.data.badges || [];
+          const earned = data.badges || [];
           if (previous) {
             const seen = new Set(JSON.parse(previous));
-            const recent = (sRes.data.allBadges || []).filter((badge) => earned.includes(badge.id) && !seen.has(badge.id));
+            const recent = (data.allBadges || []).filter((badge) => earned.includes(badge.id) && !seen.has(badge.id));
             if (recent.length) setUnlocked(recent);
           }
           sessionStorage.setItem(key, JSON.stringify(earned));
-        }
-      })
-      .catch(() => setError(true))
-      .finally(() => setLoading(false));
+        } catch { /* Badge alerts are optional when storage is unavailable. */ }
+      }),
+      client.get('/users/leaderboard', options).then(({ data }) => {
+        if (controller.signal.aborted) return;
+        if (!Array.isArray(data?.leaderboard)) throw new Error('Missing rankings');
+        setLeaderboard(data.leaderboard);
+      }),
+    ]);
+    if (controller.signal.aborted) return;
+    setError(personal.status === 'rejected');
+    setRankingsError(rankings.status === 'rejected');
+    setLoading(false);
   }, [accountId]);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    void load();
+    const refreshOnReturn = () => { if (document.visibilityState === 'visible') void load(); };
+    document.addEventListener('visibilitychange', refreshOnReturn);
+    return () => {
+      document.removeEventListener('visibilitychange', refreshOnReturn);
+      request.current?.abort();
+    };
+  }, [load]);
   useSocket(load, load, load, undefined, undefined, undefined, load);
   useEffect(() => {
     if (unlocked.length && !dialog.current?.open) dialog.current?.showModal();
   }, [unlocked]);
 
-  if (loading) {
+  if (loading && !stats) {
     return (
       <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center text-xs text-slate-500">
-        Loading civic rewards...
+        {t('rewards.loading')}
       </div>
     );
   }
-  if (error && !stats) return <p role="alert" className="rounded-xl border border-red-200 bg-red-50 p-4 text-red-800">Rewards could not load. <button type="button" onClick={load} className="font-bold underline">Try again</button></p>;
+  if (error && !stats) return <p role="alert" className="rounded-xl border border-red-200 bg-red-50 p-4 text-red-800">{t('rewards.loadError')} <button type="button" onClick={load} className="font-bold underline">{t('myReports.retry')}</button></p>;
 
   return (
     <div className="space-y-5">
-      <div className="civic-feature-banner flex flex-wrap items-center justify-between gap-4 p-6 sm:p-8">
-        <div>
-          <p className="text-[10px] font-extrabold uppercase tracking-widest text-amber-300">
-            Civic Impact Score
-          </p>
-          <h1 className="text-3xl font-black mt-1">{stats?.points || 0} Points</h1>
-          <p className="text-xs text-slate-300 mt-1">
-            +10 per verified submission · +5 per community upvote · +20 when resolved
-          </p>
+      <div className="civic-feature-banner space-y-4 p-5 sm:p-8" aria-busy={loading}>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h1 className="text-sm font-bold text-amber-300">{t('nav.rewards')}</h1>
+            <p className="mt-1 text-3xl font-black">{t('rewards.points', { count: number(stats?.points) })}</p>
+          </div>
+          <button type="button" onClick={load} disabled={loading} className="civic-button civic-button--secondary min-h-11">
+            <RefreshCw size={16} aria-hidden="true" className={loading ? 'motion-safe:animate-spin' : ''} />
+            {t('rewards.refresh')}
+          </button>
         </div>
-        <div className="grid grid-cols-3 gap-3 text-center">
-          {[
-            { label: 'Reports', val: stats?.stats?.reportCount || 0 },
-            { label: 'Resolved', val: stats?.stats?.resolvedCount || 0 },
-            { label: 'Upvotes', val: stats?.stats?.totalUpvotes || 0 },
-          ].map((k) => (
-            <div key={k.label} className="bg-white/10 rounded-xl px-4 py-2.5">
-              <p className="text-lg font-black text-amber-300">{k.val}</p>
-              <p className="text-[10px] uppercase font-bold text-slate-200">{k.label}</p>
+        <p className="max-w-3xl text-sm text-slate-200">{t('rewards.how')}</p>
+        <dl className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
+          {activity.map(([key, metric]) => (
+            <div key={key} className="flex flex-col-reverse rounded-xl bg-white/10 px-3 py-2.5">
+              <dt className="text-sm font-semibold text-slate-200">{t(`rewards.${key}`)}</dt>
+              <dd className="text-xl font-black text-amber-300">{number(stats?.stats?.[metric])}</dd>
             </div>
           ))}
-        </div>
+        </dl>
+        <p className="max-w-3xl text-xs text-slate-200">{t('rewards.explain')}</p>
       </div>
+      {error && <p role="alert" className="rounded-xl bg-amber-50 p-3 text-sm text-amber-900">{t('rewards.stale')}</p>}
 
       <div className="grid lg:grid-cols-2 gap-5">
         <div className="civic-panel space-y-3 p-5">
           <h2 className="text-sm font-black text-[#0B1F3A] flex items-center gap-2">
             <Award className="w-4 h-4 text-[#0F766E]" />
-            <span>Earned &amp; Milestone Badges</span>
+            <span>{t('rewards.badges')}</span>
           </h2>
           <div className="grid grid-cols-2 gap-2.5">
             {(stats?.allBadges || []).map((b) => {
@@ -106,11 +143,11 @@ export default function CitizenRewardsPage() {
                       : 'bg-slate-50 border-slate-200 text-slate-400'
                   }`}
                 >
-                  <p>{b.label}</p>
+                  <p>{badgeLabel(b)}</p>
                   <p className="text-[10px] mt-1 font-semibold">
-                    {earned ? 'Unlocked ✓' : 'Locked'}
+                    {t(earned ? 'rewards.earned' : 'rewards.locked')}
                   </p>
-                  {goal && <div className="mt-2 flex items-center gap-2 text-sm text-slate-700"><progress className="h-2 min-w-0 flex-1 accent-emerald-600" aria-label={b.label} value={progress} max={goal} />{progress}/{goal}</div>}
+                  {goal && <div className="mt-2 flex items-center gap-2 text-sm text-slate-700"><progress className="h-2 min-w-0 flex-1 accent-emerald-600" aria-label={badgeLabel(b)} value={progress} max={goal} />{number(progress)}/{number(goal)}</div>}
                 </div>
               );
             })}
@@ -120,14 +157,16 @@ export default function CitizenRewardsPage() {
         <div className="civic-panel space-y-3 p-5">
           <h2 className="text-sm font-black text-[#0B1F3A] flex items-center gap-2">
             <Trophy className="w-4 h-4 text-amber-500" />
-            <span>Top City Contributors</span>
+            <span>{t('rewards.rankings')}</span>
           </h2>
+          {rankingsError && <p role="status" className="text-sm text-slate-700">{t('rewards.rankingsError')}</p>}
+          {!rankingsError && !loading && !leaderboard.length && <p className="text-sm text-slate-600">{t('rewards.noRankings')}</p>}
           <div className="divide-y divide-slate-100">
             {leaderboard.map((u, idx) => (
               <div key={u._id} className="py-2.5 flex items-center justify-between text-xs">
                 <div className="flex items-center gap-2.5">
                   <span className="w-6 h-6 rounded-full bg-slate-100 text-[#0B1F3A] font-black flex items-center justify-center">
-                    {idx + 1}
+                    {number(idx + 1)}
                   </span>
                   <span className="font-bold text-slate-800 flex items-center gap-1">
                     {u.name}
@@ -136,7 +175,7 @@ export default function CitizenRewardsPage() {
                     )}
                   </span>
                 </div>
-                <span className="font-black text-[#0F766E]">{u.points || 0} pts</span>
+                <span className="font-black text-[#0F766E]">{t('rewards.pointsShort', { count: number(u.points) })}</span>
               </div>
             ))}
           </div>
@@ -144,9 +183,9 @@ export default function CitizenRewardsPage() {
       </div>
       <dialog ref={dialog} onClose={() => setUnlocked([])} className="fixed inset-0 m-auto max-w-[calc(100vw-2rem)] rounded-2xl border border-emerald-200 bg-white p-6 text-slate-900 shadow-xl backdrop:bg-slate-950/55">
         <Award className="size-9 text-emerald-700" aria-hidden="true" />
-        <h2 className="mt-3 text-xl font-bold">Badge unlocked</h2>
-        <ul className="mt-2 space-y-1">{unlocked.map((badge) => <li key={badge.id}>{badge.label}</li>)}</ul>
-        <form method="dialog"><button className="mt-4 rounded-lg bg-blue-700 px-4 py-2 font-semibold text-white">Done</button></form>
+        <h2 className="mt-3 text-xl font-bold">{t('rewards.newBadge')}</h2>
+        <ul className="mt-2 space-y-1">{unlocked.map((badge) => <li key={badge.id}>{badgeLabel(badge)}</li>)}</ul>
+        <form method="dialog"><button className="mt-4 rounded-lg bg-blue-700 px-4 py-2 font-semibold text-white">{t('common.done')}</button></form>
       </dialog>
     </div>
   );

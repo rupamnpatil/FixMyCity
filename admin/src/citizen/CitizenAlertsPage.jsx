@@ -2,8 +2,10 @@ import React, { useState, useEffect } from 'react';
 import { Megaphone } from 'lucide-react';
 import client from '../api/client';
 import useSocket from '../hooks/useSocket';
+import { useLanguage } from '../context/LanguageContext';
 
 export default function CitizenAlertsPage() {
+  const { t, locale } = useLanguage();
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
 
@@ -28,20 +30,20 @@ export default function CitizenAlertsPage() {
       <div>
         <h1 className="civic-page-heading flex items-center gap-2">
           <Megaphone className="w-5 h-5 text-[#0F766E]" />
-          <span>Public Advisories &amp; Civic Alerts</span>
+          <span>{t('citizenUI.alertsTitle')}</span>
         </h1>
         <p className="civic-subtitle mt-1">
-          Official municipal notices regarding water, power, sanitation, and weather readiness.
+          {t('citizenUI.alertsIntro')}
         </p>
       </div>
 
       {loading ? (
         <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center text-xs text-slate-500">
-          Loading advisories...
+          {t('citizenUI.alertsLoading')}
         </div>
       ) : items.length === 0 ? (
         <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center text-xs text-slate-500">
-          No active public advisories right now.
+          {t('citizenUI.alertsEmpty')}
         </div>
       ) : (
         <div className="space-y-3">
@@ -56,13 +58,13 @@ export default function CitizenAlertsPage() {
                 <h2 className="text-sm font-black text-[#0B1F3A]">{a.title}</h2>
                 {a.priority === 'urgent' && (
                   <span className="px-2 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-extrabold uppercase">
-                    Urgent
+                    {t('common.urgent')}
                   </span>
                 )}
               </div>
               <p className="text-xs text-slate-700 mt-2 leading-relaxed">{a.body}</p>
               <p className="text-[10px] text-slate-400 mt-2">
-                Posted {new Date(a.createdAt).toLocaleString('en-IN')}
+                {t('citizenUI.posted', { date: new Date(a.createdAt).toLocaleString(locale) })}
               </p>
             </div>
           ))}

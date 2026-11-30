@@ -95,6 +95,7 @@ reportSchema.index({ authorityId: 1, createdAt: -1 });
 reportSchema.index({ reporterId: 1, createdAt: -1 });
 reportSchema.index({ upvoteCount: -1, createdAt: -1 });
 reportSchema.index({ upvotes: 1 });
+reportSchema.index({ 'corroborations.userId': 1 });
 reportSchema.index({ 'flags.userId': 1 });
 
 module.exports = mongoose.model('Report', reportSchema);

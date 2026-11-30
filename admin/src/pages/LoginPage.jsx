@@ -9,6 +9,8 @@ import {
 } from 'lucide-react';
 import { useAuth, homeFor } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
+import { useLanguage } from '../context/LanguageContext';
+import LanguageSelect from '../components/LanguageSelect';
 import client from '../api/client';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { OtpInput, formatCountdown } from '../components/OtpInput';
@@ -25,6 +27,7 @@ export default function LoginPage({ staff = false }) {
   const [loading, setLoading] = useState(false);
   const { login } = useAuth();
   const { showToast } = useToast();
+  const { t } = useLanguage();
   const navigate = useNavigate();
   const { state } = useLocation();
 
@@ -52,7 +55,7 @@ export default function LoginPage({ staff = false }) {
       navigate(destination, { replace: true });
     } catch (err) {
       if (err.message === 'Network Error') {
-        setError('Cannot connect to the Municipal API Server. Please verify backend connectivity.');
+        setError(t('authUI.connectError'));
       } else {
         setError(err.response?.data?.message || err.message || 'Login failed');
       }
@@ -120,18 +123,18 @@ export default function LoginPage({ staff = false }) {
         <div className="space-y-7 p-6 sm:p-9 lg:p-12">
           <Link to="/" className="civic-brand text-white"><img src="/app-icon.svg" alt="" />FixMyCity</Link>
           <div className="hidden space-y-4 sm:block lg:pt-7">
-            <p className="max-w-md font-[var(--civic-display)] text-3xl font-extrabold leading-tight tracking-tight lg:text-5xl">See reports through to repair.</p>
-            <p className="max-w-sm text-base leading-relaxed text-indigo-100">Residents can follow their reports. Municipal staff can review their ward queue and share repair updates.</p>
+            <p className="max-w-md font-[var(--civic-display)] text-3xl font-extrabold leading-tight tracking-tight lg:text-5xl">{t('authUI.loginBanner')}</p>
+            <p className="max-w-sm text-base leading-relaxed text-indigo-100">{t('authUI.loginDesc')}</p>
           </div>
         </div>
 
         <div className="hidden flex-wrap items-center gap-4 px-9 pb-8 text-sm font-semibold text-indigo-100 sm:flex lg:px-12">
           <Link to="/privacy" className="hover:text-amber-300 transition">
-            Privacy Policy
+            {t('help.privacy')}
           </Link>
           <span>•</span>
           <Link to="/support" className="hover:text-amber-300 transition">
-            Citizen Support &amp; Help
+            {t('landing.help')}
           </Link>
         </div>
       </div>
@@ -143,11 +146,12 @@ export default function LoginPage({ staff = false }) {
           className="civic-auth-card civic-panel civic-enter w-full max-w-md p-5 sm:p-8"
         >
           <div className="mb-6 pb-4 border-b border-slate-100">
-            <div className="flex items-center justify-between">
-              <h1 className="civic-page-heading">{staff ? 'Staff sign-in' : 'Citizen sign-in'}</h1>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h1 className="civic-page-heading">{staff ? t('authUI.staffSignIn') : t('authUI.residentSignIn')}</h1>
+              <LanguageSelect />
             </div>
             <p className="civic-subtitle mt-2">
-              {staff ? 'Use your municipal staff account.' : 'Sign in to report issues and follow their progress.'}
+              {staff ? t('authUI.staffIntro') : t('authUI.residentIntro')}
             </p>
           </div>
 
@@ -159,7 +163,7 @@ export default function LoginPage({ staff = false }) {
           )}
 
           <label htmlFor="login-email" className="block text-[10px] font-bold text-slate-600 uppercase tracking-wider mb-1.5">
-            {staff ? 'Official email address' : 'Email address'}
+            {t(staff ? 'authUI.workEmail' : 'authUI.email')}
           </label>
           <input
             id="login-email"
@@ -174,7 +178,7 @@ export default function LoginPage({ staff = false }) {
 
           <div className="flex items-center justify-between mb-1.5">
             <label htmlFor="login-password" className="block text-[10px] font-bold text-slate-600 uppercase tracking-wider">
-              Password
+              {t('authUI.password')}
             </label>
             <button
               type="button"
@@ -186,7 +190,7 @@ export default function LoginPage({ staff = false }) {
               }}
               className="text-[11px] font-bold text-[#0F766E] hover:underline cursor-pointer"
             >
-              Forgot Password?
+              {t('authUI.forgot')}
             </button>
           </div>
           <div className="relative mb-6">
@@ -203,7 +207,7 @@ export default function LoginPage({ staff = false }) {
             <button
               type="button"
               onClick={() => setShowPassword((v) => !v)}
-              aria-label={showPassword ? 'Hide password' : 'Show password'}
+              aria-label={showPassword ? t('authUI.hidePassword') : t('authUI.showPassword')}
               className="absolute right-3 top-2.5 text-slate-400 hover:text-slate-700 cursor-pointer"
             >
               {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
@@ -214,8 +218,8 @@ export default function LoginPage({ staff = false }) {
             <label className="mb-4 flex min-h-10 cursor-pointer items-start gap-2.5 rounded-xl border border-slate-200 px-3 py-2.5">
               <input type="checkbox" checked={remember} onChange={(event) => setRemember(event.target.checked)} className="mt-0.5 size-4 shrink-0 accent-emerald-700" />
               <span className="text-sm">
-                <span className="block font-semibold text-slate-900">Remember me</span>
-                <span className="block text-xs text-slate-600">Keep me signed in on this device until my session expires.</span>
+                <span className="block font-semibold text-slate-900">{t('authUI.remember')}</span>
+                <span className="block text-xs text-slate-600">{t('authUI.rememberHint')}</span>
               </span>
             </label>
           )}
@@ -225,14 +229,14 @@ export default function LoginPage({ staff = false }) {
             disabled={loading}
             className="civic-button civic-button--primary w-full disabled:opacity-50"
           >
-            <span>{loading ? 'Verifying Credentials...' : 'Sign In to FixMyCity'}</span>
+            <span>{loading ? t('authUI.signingIn') : t('authUI.signin')}</span>
             <ArrowRight className="w-4 h-4" />
           </button>
 
           <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3 text-xs font-bold text-slate-600">
-            {!staff && <Link to="/signup" state={state} className="text-[#0F766E] hover:underline">Create a citizen account</Link>}
+            {!staff && <Link to="/signup" state={state} className="text-[#0F766E] hover:underline">{t('authUI.goSignup')}</Link>}
             <Link to={staff ? '/login' : '/login/staff'} className="hover:text-[#0B1F3A] hover:underline">
-              {staff ? 'Citizen sign-in' : 'Staff sign-in'}
+              {staff ? t('authUI.residentSignIn') : t('authUI.staffSignIn')}
             </Link>
           </div>
 
@@ -246,7 +250,7 @@ export default function LoginPage({ staff = false }) {
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-extrabold text-[#0B1F3A] flex items-center gap-2">
                 <KeyRound className="w-4 h-4 text-[#0F766E]" />
-                <span>Reset Officer Password</span>
+                <span>{t('authUI.reset')}</span>
               </h3>
               <button
                 type="button"
@@ -260,7 +264,7 @@ export default function LoginPage({ staff = false }) {
             {resetStep === 1 ? (
               <form onSubmit={handleSendResetCode} className="space-y-3">
                 <p className="text-xs text-slate-600">
-                  Enter your official email address to receive a 6-digit reset verification code.
+                  {t('authUI.resetIntro')}
                 </p>
                 <input
                   type="email"
@@ -275,7 +279,7 @@ export default function LoginPage({ staff = false }) {
                   disabled={resetBusy || Boolean(turnstileSiteKey && !resetChallenge)}
                   className="w-full bg-[#0B1F3A] text-white text-xs font-extrabold py-2.5 rounded-xl cursor-pointer disabled:opacity-50"
                 >
-                  {resetBusy ? 'Sending Code...' : 'Send Reset Code'}
+                  {resetBusy ? t('authUI.sending') : t('authUI.resetSend')}
                 </button>
               </form>
             ) : (
@@ -296,7 +300,7 @@ export default function LoginPage({ staff = false }) {
                   type="password"
                   value={resetNewPass}
                   onChange={(e) => setResetNewPass(e.target.value)}
-                  placeholder="New Password (min 8 characters)"
+                  placeholder={t('profileUI.next')}
                   minLength={8}
                   className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2.5 text-xs font-semibold"
                   required
@@ -306,7 +310,7 @@ export default function LoginPage({ staff = false }) {
                   disabled={resetBusy || resetLocked || !resetClock.expires || resetOtp.length !== 6}
                   className="w-full bg-[#0F766E] text-white text-xs font-extrabold py-2.5 rounded-xl cursor-pointer disabled:opacity-50"
                 >
-                  {resetBusy ? 'Updating...' : 'Confirm Password Reset'}
+                  {resetBusy ? t('common.loading') : t('authUI.resetSave')}
                 </button>
               </form>
             )}

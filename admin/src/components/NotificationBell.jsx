@@ -3,9 +3,11 @@ import { Bell, CheckCheck } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import client from '../api/client';
 import useSocket from '../hooks/useSocket';
+import { useLanguage } from '../context/LanguageContext';
 
 export default function NotificationBell({ lightTheme = false }) {
   const navigate = useNavigate();
+  const { t, locale } = useLanguage();
   const [open, setOpen] = useState(false);
   const [notifications, setNotifications] = useState([]);
   const [unreadCount, setUnreadCount] = useState(0);
@@ -89,7 +91,7 @@ export default function NotificationBell({ lightTheme = false }) {
           setOpen(next);
           if (next) fetchNotifications();
         }}
-        aria-label="Notifications"
+        aria-label={t('notifications.title')}
         aria-expanded={open}
         className={`relative p-2 rounded-lg transition cursor-pointer ${
           lightTheme
@@ -107,12 +109,12 @@ export default function NotificationBell({ lightTheme = false }) {
 
       {open && (
         <div className="atlas-notification-panel civic-enter-opacity fixed inset-x-3 top-16 z-50 overflow-hidden rounded-2xl border border-slate-200 bg-white text-slate-900 shadow-2xl sm:absolute sm:inset-x-auto sm:top-auto sm:right-0 sm:mt-2 sm:w-96">
-          {error && <p role="alert" className="p-3 text-sm text-red-800">Notifications could not load. <button type="button" onClick={fetchNotifications} className="font-bold underline">Try again</button></p>}
+          {error && <p role="alert" className="p-3 text-sm text-red-800">{t('notifications.error')} <button type="button" onClick={fetchNotifications} className="font-bold underline">{t('myReports.retry')}</button></p>}
           <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between bg-slate-50">
             <div>
-              <h3 className="text-sm font-extrabold text-[#0B1F3A]">Notifications</h3>
+              <h3 className="text-sm font-extrabold text-[#0B1F3A]">{t('notifications.title')}</h3>
               <p className="text-xs text-slate-500">
-                {unreadCount > 0 ? `${unreadCount} unread updates` : 'All caught up'}
+                {unreadCount > 0 ? t('notifications.unread', { count: unreadCount }) : t('notifications.caughtUp')}
               </p>
             </div>
             {unreadCount > 0 && (
@@ -122,17 +124,17 @@ export default function NotificationBell({ lightTheme = false }) {
                 className="inline-flex items-center gap-1 text-[11px] font-bold text-[#0F766E] hover:underline cursor-pointer"
               >
                 <CheckCheck className="w-3.5 h-3.5" />
-                <span>Mark all read</span>
+                <span>{t('notifications.markAll')}</span>
               </button>
             )}
           </div>
 
           <div className="max-h-80 overflow-y-auto divide-y divide-slate-100">
             {loading && notifications.length === 0 ? (
-              <div className="p-6 text-center text-xs text-slate-400">Loading notifications...</div>
+              <div className="p-6 text-center text-xs text-slate-400">{t('notifications.loading')}</div>
             ) : notifications.length === 0 ? (
               <div className="p-6 text-center text-xs text-slate-400">
-                No notifications yet. Ticket status updates will appear here.
+                {t('notifications.empty')}
               </div>
             ) : (
               notifications.map((n) => (
@@ -152,7 +154,7 @@ export default function NotificationBell({ lightTheme = false }) {
                   </div>
                   <p className="text-[11px] text-slate-600 mt-0.5 line-clamp-2">{n.message}</p>
                   <p className="text-[10px] text-slate-400 mt-1">
-                    {new Date(n.createdAt).toLocaleString('en-IN')}
+                    {new Date(n.createdAt).toLocaleString(locale)}
                   </p>
                 </button>
               ))

@@ -100,7 +100,7 @@ export default function CitizenFeedPage() {
       setReports((prev) => prev.map((item) =>
         item._id === report._id ? { ...item, hasUpvoted: data.upvoted, upvoteCount } : item));
     } catch (err) {
-      showToast(err.response?.data?.message || 'Unable to update vote.', 'error');
+      showToast(err.response?.data?.message || t('citizenUI.voteError'), 'error');
     } finally {
       voteLock.current.delete(report._id);
       setPendingVotes((prev) => ({ ...prev, [report._id]: false }));
@@ -155,7 +155,7 @@ export default function CitizenFeedPage() {
           <Link to="/app/report" className="civic-button civic-button--primary">
             <Plus size={18} aria-hidden="true" /> {t('feed.reportCta')}
           </Link>
-          <button type="button" onClick={fetchFeed} className="civic-icon-button size-11" title="Refresh" aria-label="Refresh feed">
+          <button type="button" onClick={fetchFeed} className="civic-icon-button size-11" title="Refresh" aria-label={t('citizenUI.refreshFeed')}>
             <RefreshCw className={loading ? 'size-4 motion-safe:animate-spin' : 'size-4'} aria-hidden="true" />
           </button>
         </div>
@@ -213,7 +213,7 @@ export default function CitizenFeedPage() {
           ))}
         </div>
       ) : loadError ? (
-        <p role="alert" className="rounded-xl border border-red-200 bg-red-50 p-4 text-red-800">The civic feed could not load. <button type="button" onClick={fetchFeed} className="font-bold underline">Try again</button></p>
+        <p role="alert" className="rounded-xl border border-red-200 bg-red-50 p-4 text-red-800">{t('feed.error')} <button type="button" onClick={fetchFeed} className="font-bold underline">{t('myReports.retry')}</button></p>
       ) : reports.length === 0 ? (
         <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center text-sm text-slate-500 font-semibold">
           {t('feed.empty')}
@@ -282,16 +282,16 @@ export default function CitizenFeedPage() {
                       </p>
                       <p className="atlas-muted flex items-center gap-1 text-[11px]">
                         <Clock className="size-3" />
-                        {getTicketAge(item.createdAt, item.status).label}
+                        {getTicketAge(item.createdAt, item.status, t).label}
                       </p>
                     </div>
 
                     <motion.button
                       type="button"
                       onClick={(e) => handleUpvote(e, item)}
-                      aria-label={isOwn(item) ? 'You cannot upvote your own report' : 'Upvote'}
+                      aria-label={isOwn(item) ? t('citizenUI.ownVote') : t('citizenUI.vote')}
                       aria-pressed={Boolean(item.hasUpvoted)}
-                      title={isOwn(item) ? 'You cannot upvote your own report' : undefined}
+                      title={isOwn(item) ? t('citizenUI.ownVote') : undefined}
                       disabled={isOwn(item) || Boolean(pendingVotes[item._id])}
                       whileTap={reducedMotion ? undefined : { scale: 0.93 }}
                       className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-extrabold border transition cursor-pointer ${

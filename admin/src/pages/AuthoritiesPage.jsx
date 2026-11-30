@@ -29,6 +29,7 @@ import SkeletonList from '../components/SkeletonList';
 import { CATEGORIES } from '../utils/civicConstants';
 import { demoMode } from '../services/config';
 import LocationSearch from '../components/LocationSearch';
+import { useLanguage } from '../context/LanguageContext';
 
 const DEPARTMENTS = ['Roads', 'Electrical', 'Sanitation', 'Water', 'General'];
 
@@ -98,6 +99,7 @@ export default function AuthoritiesPage() {
   const routeTestRequest = useRef(null);
 
   // Place search geocoder
+  const { t, getCategoryLabel, getDepartmentLabel } = useLanguage();
   const [searchFly, setSearchFly] = useState(null);
 
   const fetchAuthorities = async () => {
@@ -228,9 +230,9 @@ export default function AuthoritiesPage() {
       <div className="h-full flex items-center justify-center bg-[#F4F6F9] p-6">
         <div className="bg-white border border-slate-200 rounded-2xl p-8 max-w-md text-center space-y-2 shadow-sm">
           <ShieldAlert className="w-10 h-10 text-amber-600 mx-auto" />
-          <h2 className="text-sm font-extrabold text-[#0B1F3A]">Super Administrator Required</h2>
+          <h2 className="text-sm font-extrabold text-[#0B1F3A]">{t('staff.needsSuper')}</h2>
           <p className="text-xs text-slate-500">
-            Ward Officers cannot modify city-wide geo-fenced ward polygons. Contact a city Super Administrator for boundary updates.
+            Ask a super admin to change the areas that wards cover.
           </p>
         </div>
       </div>
@@ -240,8 +242,8 @@ export default function AuthoritiesPage() {
   return (
     <div className="flex h-full flex-col overflow-y-auto lg:flex-row lg:overflow-hidden">
       <aside className="w-full shrink-0 space-y-4 border-b border-[#dce4f2] bg-white p-4 lg:w-[400px] lg:overflow-y-auto lg:border-r lg:border-b-0">
-        <h1 className="civic-page-heading">Wards and authorities</h1>
-        <p className="civic-subtitle text-sm">Create a service area for each ward department, then assign officers to its queue.</p>
+        <h1 className="civic-page-heading">{t('staff.teams')}</h1>
+        <p className="civic-subtitle text-sm">{t('staff.wardIntro')}</p>
         <form
           onSubmit={handleSave}
           className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3"
@@ -404,7 +406,7 @@ export default function AuthoritiesPage() {
           {loading ? (
             <SkeletonList count={4} heightClass="h-16" />
           ) : authorities.length === 0 ? (
-            <p className="text-xs text-slate-400">No zones configured yet.</p>
+            <p className="text-xs text-slate-400">{t('staff.wardEmpty')}</p>
           ) : (
             <div className="space-y-2">
               {authorities.map((auth) => {
@@ -473,7 +475,7 @@ export default function AuthoritiesPage() {
           <div className="flex items-center gap-3 flex-wrap">
             <span className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-slate-600">
               <Compass className="w-3.5 h-3.5 text-[#0F766E]" />
-              Test Auto-Routing:
+              {t('staff.routeQuestion')}
             </span>
             <form onSubmit={handleLocateTest} className="flex flex-wrap items-center gap-2">
               <input
@@ -494,15 +496,15 @@ export default function AuthoritiesPage() {
                 onChange={(e) => setTestLng(e.target.value)}
                 className="bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1 text-xs w-28"
               />
-              <select aria-label="Routing test issue category" value={testCategory} onChange={(event) => setTestCategory(event.target.value)} className="rounded-lg border border-slate-300 px-2 py-1 text-sm">
-                {CATEGORIES.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+              <select aria-label={t('staff.problemTest')} value={testCategory} onChange={(event) => setTestCategory(event.target.value)} className="rounded-lg border border-slate-300 px-2 py-1 text-sm">
+                {CATEGORIES.map(({ id }) => <option key={id} value={id}>{getCategoryLabel(id)}</option>)}
               </select>
               <button
                 type="submit"
                 disabled={testingRoute}
                 className="bg-[#0F766E] hover:bg-[#0D655E] text-white text-xs font-bold px-3 py-1 rounded-lg transition cursor-pointer disabled:opacity-60"
               >
-                {testingRoute ? 'Checking…' : 'Check Ward'}
+                {testingRoute ? t('staff.checking') : t('staff.checkWard')}
               </button>
               <button type="button" aria-pressed={testPick} onClick={() => setTestPick((value) => !value)} className="rounded-lg border border-blue-200 px-2.5 py-1 text-sm font-bold text-blue-800">
                 {testPick ? 'Choose a point on the map' : 'Pick test point'}
@@ -511,7 +513,7 @@ export default function AuthoritiesPage() {
           </div>
 
           <div className="w-full max-w-sm">
-            <LocationSearch label="Search the ward map" onSelect={(result) => {
+            <LocationSearch label={t('staff.wardSearch')} onSelect={(result) => {
               setSearchFly({ lat: result.lat, lng: result.lng, zoom: 14 });
             }} />
           </div>
@@ -523,14 +525,14 @@ export default function AuthoritiesPage() {
               <>
                 <CheckCircle2 size={17} className="mt-0.5 shrink-0 text-emerald-700" aria-hidden="true" />
                 <div>
-                  <p className="font-bold">{locateResult.authority.name} ({locateResult.authority.department})</p>
+                  <p className="font-bold">{locateResult.authority.name} ({getDepartmentLabel(locateResult.authority.department)})</p>
                   {locateResult.routing?.reason === 'general_fallback' && (
-                    <p>General intake will receive this report because there is no {locateResult.routing.department} coverage here.</p>
+                    <p>{t('staff.generalTeam', { dept: getDepartmentLabel(locateResult.routing.department) })}</p>
                   )}
                   {locateResult.routing?.activeOfficers === 0 ? (
-                    <p className="text-amber-900">No active officers. Super admins receive the alert. <Link to="/admin/super/users" className="font-bold underline">Assign officers</Link></p>
+                    <p className="text-amber-900">{t('staff.noStaff')} <Link to="/admin/super/users" className="font-bold underline">{t('staff.assign')}</Link></p>
                   ) : Number.isInteger(locateResult.routing?.activeOfficers) && (
-                    <p>{locateResult.routing.activeOfficers} active {locateResult.routing.activeOfficers === 1 ? 'officer' : 'officers'} on this queue</p>
+                    <p>{t(locateResult.routing.activeOfficers === 1 ? 'staff.officerOne' : 'staff.officerMany', { count: locateResult.routing.activeOfficers })}</p>
                   )}
                 </div>
               </>
@@ -538,10 +540,10 @@ export default function AuthoritiesPage() {
               <>
                 <AlertTriangle size={17} className="mt-0.5 shrink-0 text-amber-700" aria-hidden="true" />
                 <div>
-                  <p className="font-bold">Super-admin manual queue</p>
+                  <p className="font-bold">{t('staff.manual')}</p>
                   <p>{locateResult.routing?.reason === 'no_department'
-                    ? `There is no ${locateResult.routing.department} or General coverage at this point.`
-                    : 'This point is outside the configured service areas.'}</p>
+                    ? t('staff.noCoverage', { dept: getDepartmentLabel(locateResult.routing.department) })
+                    : t('staff.noTeam')}</p>
                 </div>
               </>
             )}

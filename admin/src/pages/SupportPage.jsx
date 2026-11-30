@@ -2,19 +2,18 @@ import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { supportEmail } from '../services/config';
 import SearchField from '../components/SearchField';
+import LanguageSelect from '../components/LanguageSelect';
+import { useLanguage } from '../context/LanguageContext';
 
-const questions = [
-  { title: 'How do I report a civic issue?', answer: 'Sign in, verify your email or phone, then choose Report. Attach a photo, pin the location on the map, and describe the issue.' },
-  { title: 'Why did FixMyCity suggest an existing report?', answer: 'If an open report in the same category is within 50 metres, you can upvote it or submit your photo as additional evidence.' },
-  { title: 'How do I check whether a repair is complete?', answer: 'Open My Reports and select the ticket. The timeline shows staff updates and any completion photo.' },
-  { title: 'How can I delete my account?', answer: 'Use the account deletion guide below. You can confirm the request from your profile.' },
-];
+const topics = ['report', 'near', 'repair', 'delete'];
 
 export default function SupportPage() {
+  const { t, locale } = useLanguage();
   const [search, setSearch] = useState('');
-  const terms = search.toLowerCase().split(/[\s,]+/).filter(Boolean);
+  const terms = search.toLocaleLowerCase(locale).split(/[\s,]+/).filter(Boolean);
+  const questions = topics.map((topic) => ({ topic, title: t(`help.${topic}Q`), answer: t(`help.${topic}A`) }));
   const matches = questions.filter(({ title, answer }) => {
-    const text = `${title} ${answer}`.toLowerCase();
+    const text = `${title} ${answer}`.toLocaleLowerCase(locale);
     return terms.every((term) => text.includes(term));
   });
   return (
@@ -23,57 +22,58 @@ export default function SupportPage() {
         <div className="border-b border-slate-200 pb-4 flex items-center justify-between flex-wrap gap-3">
           <div>
             <span className="text-[10px] font-black uppercase tracking-widest text-teal-600">
-              FixMyCity help
+              {t('help.brand')}
             </span>
-            <h1 className="civic-page-heading mt-1">Support &amp; FAQ</h1>
+            <h1 className="civic-page-heading mt-1">{t('help.title')}</h1>
             <p className="text-xs text-slate-500 mt-1">
-              Guides for citizens and municipal officers.
+              {t('help.intro')}
             </p>
           </div>
-          <div className="flex gap-3 text-xs font-bold">
+          <div className="flex flex-wrap items-center gap-3 text-xs font-bold">
             <Link to="/privacy" className="text-teal-700 hover:underline">
-              Privacy Policy
+              {t('help.privacy')}
             </Link>
             <Link to="/login/staff" className="text-slate-600 hover:underline">
-              Admin Login
+              {t('help.staff')}
             </Link>
+            <LanguageSelect />
           </div>
         </div>
 
         {supportEmail ? <section className="space-y-3 text-sm text-slate-600">
-          <h2 className="text-base font-extrabold text-slate-900">Contact Support</h2>
+          <h2 className="text-base font-extrabold text-slate-900">{t('help.contact')}</h2>
           <a href={`mailto:${supportEmail}`} className="text-teal-700 font-bold hover:underline">{supportEmail}</a>
-        </section> : <p className="text-sm text-slate-600">FixMyCity currently has no public support email. Use the guides below for help.</p>}
+        </section> : <p className="text-sm text-slate-600">{t('help.noEmail')}</p>}
         <p className="text-sm text-slate-600">
-          For an emergency in India, call <a className="font-semibold underline" href="tel:112">112</a>.
+          {t('emergency.callNow')} <a className="font-semibold underline" href="tel:112">112</a>.
         </p>
 
         <section className="space-y-3 text-sm text-slate-600">
-          <h2 className="text-base font-extrabold text-slate-900">Frequently Asked Questions</h2>
+          <h2 className="text-base font-extrabold text-slate-900">{t('help.questions')}</h2>
 
-          <SearchField label="Search help articles" placeholder="Reports, accounts or repairs" value={search} onChange={setSearch} />
+          <SearchField label={t('help.search')} placeholder={t('help.placeholder')} value={search} onChange={setSearch} />
           {terms.length > 0 && <p role="status">{matches.length === 0
-            ? 'No questions match that search.'
-            : `${matches.length} matching ${matches.length === 1 ? 'question' : 'questions'}`}</p>}
-          {matches.map(({ title, answer }) => (
-            <details key={title} className="rounded-xl border border-slate-200 bg-slate-50 p-4">
+            ? t('help.noMatches')
+            : t(matches.length === 1 ? 'help.matchOne' : 'help.matchMany', { count: matches.length })}</p>}
+          {matches.map(({ topic, title, answer }) => (
+            <details key={topic} className="rounded-xl border border-slate-200 bg-slate-50 p-4">
               <summary className="cursor-pointer font-bold text-slate-900">{title}</summary>
               <p className="mt-2 text-base leading-relaxed">{answer}</p>
             </details>
           ))}
 
           <div id="account-deletion" className="bg-slate-50 p-4 rounded-xl border border-slate-200 space-y-1">
-            <h3 className="font-bold text-slate-900">Delete your FixMyCity account</h3>
+            <h3 className="font-bold text-slate-900">{t('help.deleteTitle')}</h3>
             <ol className="ml-5 list-decimal space-y-1 text-base">
-              <li><Link to="/login" className="font-bold text-blue-800 underline">Sign in to FixMyCity</Link>.</li>
-              <li>Open <strong>Profile</strong> and choose <strong>Delete My Account</strong>.</li>
-              <li>Enter your password and confirm the deletion.</li>
+              <li><Link to="/login" className="font-bold text-blue-800 underline">{t('help.deleteSignIn')}</Link>.</li>
+              <li>{t('help.deleteProfile')}</li>
+              <li>{t('help.deleteConfirm')}</li>
             </ol>
             <p className="text-xs leading-relaxed">
-              This deletes your account and removes its links to citizen reports and votes. Civic reports, photos, and issue locations may remain in the civic record.
+              {t('help.deleteEffect')}
             </p>
             {supportEmail && <p className="text-xs leading-relaxed">
-              For help with account deletion, email <a href={`mailto:${supportEmail}?subject=FixMyCity%20account%20deletion`} className="font-bold text-teal-700 underline">{supportEmail}</a>.
+              {t('help.deleteEmail')} <a href={`mailto:${supportEmail}?subject=FixMyCity%20account%20deletion`} className="font-bold text-teal-700 underline">{supportEmail}</a>.
             </p>}
           </div>
         </section>

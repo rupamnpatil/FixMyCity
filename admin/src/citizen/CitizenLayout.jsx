@@ -58,7 +58,7 @@ export default function CitizenLayout() {
         </Link>
 
         <div className="flex items-center gap-2 shrink-0">
-          <select aria-label="Citizen portal language" value={lang} onChange={(event) => setLanguage(event.target.value)} className="h-10 px-1 text-sm font-semibold sm:px-2">
+          <select aria-label={t('common.language')} value={lang} onChange={(event) => setLanguage(event.target.value)} className="h-10 px-1 text-sm font-semibold sm:px-2">
             {languages.map(({ code, short }) => <option key={code} value={code}>{short}</option>)}
           </select>
           <NotificationBell lightTheme />
@@ -69,7 +69,7 @@ export default function CitizenLayout() {
       </header>
       <div className="mx-auto flex w-full max-w-[1470px] flex-1">
         <aside className="atlas-citizen-rail civic-sidebar hidden w-56 shrink-0 border-r lg:block">
-        <nav aria-label="Citizen portal" className="sticky top-16 space-y-1 p-4">
+        <nav aria-label={t('citizenUI.navigation')} className="sticky top-16 space-y-1 p-4">
           {navItems.map((item) => {
             const Icon = item.icon;
             return (
@@ -94,7 +94,7 @@ export default function CitizenLayout() {
         </aside>
 
       <main className="civic-citizen-content min-w-0 flex-1 px-3 sm:px-7 py-4 sm:py-7">
-        <nav aria-label="More citizen tools" className="mb-3 flex flex-wrap gap-1.5 lg:hidden">
+        <nav aria-label={t('citizenUI.more')} className="mb-3 flex flex-wrap gap-1.5 lg:hidden">
           {navItems.filter(({ to }) => ['/app/rewards', '/app/alerts', '/app/emergency'].includes(to)).map(({ to, label, icon: Icon }) => (
             <NavLink key={to} to={to} className="civic-nav-item inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-[var(--civic-line)] bg-white px-2 text-xs font-semibold">
               <Icon size={14} aria-hidden="true" />{label}
@@ -106,7 +106,7 @@ export default function CitizenLayout() {
       </div>
 
       {/* Mobile Bottom Tab Bar */}
-      <nav aria-label="Mobile citizen portal" className="civic-mobile-nav lg:hidden fixed bottom-0 inset-x-0 border-t z-40 grid grid-cols-5 h-[calc(4rem+env(safe-area-inset-bottom))] px-1 pb-[env(safe-area-inset-bottom)]">
+      <nav aria-label={t('citizenUI.mobileNav')} className="civic-mobile-nav lg:hidden fixed bottom-0 inset-x-0 border-t z-40 grid grid-cols-5 h-[calc(4rem+env(safe-area-inset-bottom))] px-1 pb-[env(safe-area-inset-bottom)]">
         {[
           { to: '/app/feed', label: t('nav.feed'), icon: Home },
           { to: '/app/map', label: t('nav.map'), icon: MapIcon },

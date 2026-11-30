@@ -510,7 +510,10 @@ export async function demoRequest(method: string, url: URL, input: Input, auth: 
     const totalUpvotes = own.reduce((sum, report) => sum + report.voters.length, 0);
     const maxUpvotes = Math.max(0, ...own.map((report) => report.voters.length));
     const earned = [reportCount >= 1, reportCount >= 5, reportCount >= 20, totalUpvotes >= 10, maxUpvotes >= 20, resolvedCount >= 1];
-    return { points: account.points, badges: badgeIds.filter((_, index) => earned[index]), stats: { reportCount, resolvedCount, totalUpvotes, maxUpvotes } };
+    const votesGiven = db.reports.filter((report) => report.voters.includes(account._id)).length;
+    const photosAdded = db.reports.reduce((count, report) =>
+      count + report.corroborations.filter((photo) => photo.userId === account._id).length, 0);
+    return { points: account.points, badges: badgeIds.filter((_, index) => earned[index]), stats: { reportCount, resolvedCount, totalUpvotes, maxUpvotes, votesGiven, photosAdded } };
   };
   if (path === '/users/me/stats' && get) return ok({ ...userStats(user), allBadges: badgeLabels.map((label, index) => ({ id: badgeIds[index], label })) });
   if (path === '/users/leaderboard' && get) {
