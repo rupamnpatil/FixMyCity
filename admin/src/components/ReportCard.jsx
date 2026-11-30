@@ -1,166 +1,60 @@
-import React from 'react';
-import { MapPin, ThumbsUp, ShieldCheck, CheckCircle2, Building2, Clock, Flag } from 'lucide-react';
+import { Camera, CheckCircle2, Flag, ShieldCheck, ThumbsUp } from 'lucide-react';
 import StatusBadge from './StatusBadge';
 import { useLanguage } from '../context/LanguageContext';
 import { getTicketAge } from '../utils/timeAgo';
 
-const CATEGORY_CODE = {
-  pothole: 'PH',
-  streetlight: 'SL',
-  sanitation: 'SN',
-  water: 'WT',
-  drainage: 'DR',
-  tree: 'TR',
-  traffic_signal: 'TS',
-  stray_animals: 'SA',
-  vandalism: 'VN',
-  other: 'OT',
-};
-
 export default function ReportCard({ report, onClick, active }) {
-  const { t, getCategoryLabel } = useLanguage();
-  const coords = report.location?.coordinates;
-  const hasCoords = Array.isArray(coords) && coords.length === 2;
-  const lng = hasCoords ? coords[0] : null;
-  const lat = hasCoords ? coords[1] : null;
-
-  const prioColors = {
-    high: 'bg-rose-50 text-rose-800 border-rose-200',
-    medium: 'bg-amber-50 text-amber-800 border-amber-200',
-    low: 'bg-slate-100 text-slate-600 border-slate-200',
-  };
-
-  const isVerified = Boolean(
-    report.reporterId?.isEmailVerified || report.reporterId?.isPhoneVerified
-  );
+  const { t, locale, getCategoryLabel } = useLanguage();
+  const coordinates = report.location?.coordinates;
+  const hasCoordinates = Array.isArray(coordinates) && coordinates.length === 2;
+  const location = report.address || (hasCoordinates
+    ? `${coordinates[1].toFixed(4)}°, ${coordinates[0].toFixed(4)}°`
+    : null);
   const age = getTicketAge(report.createdAt, report.status, t);
-  const ageBadgeCls = {
-    overdue: prioColors.high,
-    warning: prioColors.medium,
-  }[age.tone] || prioColors.low;
+  const votes = report.upvoteCount ?? report.upvotes?.length ?? 0;
+  const verified = report.reporterId?.isEmailVerified || report.reporterId?.isPhoneVerified;
 
   return (
-    <div
-      role="button"
-      tabIndex={0}
-      aria-pressed={Boolean(active)}
-      onClick={onClick}
-      onKeyDown={(event) => {
-        if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onClick?.(); }
-      }}
-      className="civic-queue-card mb-2 cursor-pointer border border-slate-200 bg-white p-3 transition-colors duration-150"
-    >
-      <div className="flex items-start gap-3">
-        <div className="relative shrink-0">
-          {report.photoUrl ? (
-            <img
-              src={report.photoUrl}
-              alt="report"
-              className="w-14 h-14 rounded-lg object-cover bg-slate-100 border border-slate-200/30"
-            />
-          ) : (
-            <div
-              className="flex size-14 items-center justify-center rounded-lg bg-slate-100 text-xs font-black tracking-wider text-slate-700"
-            >
-              {CATEGORY_CODE[report.category] || 'OT'}
-            </div>
-          )}
-          {report.priority && (
-            <span
-              className={`absolute -top-1.5 -left-1.5 text-[8px] font-extrabold uppercase px-1.5 py-0.5 rounded border tracking-wider ${
-                prioColors[report.priority] || prioColors.medium
-              }`}
-            >
-              {report.priority}
+    <button type="button" aria-pressed={Boolean(active)} onClick={onClick}
+      className="civic-queue-card grid cursor-pointer grid-cols-[auto_minmax(0,1fr)] items-start gap-3 border-b border-[var(--civic-line)] p-3 transition-colors">
+      <span className="grid size-11 place-items-center overflow-hidden rounded-lg bg-stone-100 text-emerald-800">
+        {report.photoUrl
+          ? <img src={report.photoUrl} alt="" loading="lazy" className="size-full object-cover" />
+          : <Camera size={16} aria-hidden="true" />}
+      </span>
+      <span className="grid min-w-0 gap-1">
+        <span className="line-clamp-2 text-sm font-bold leading-snug break-words">{report.description}</span>
+        <span className="atlas-muted truncate text-xs">
+          {getCategoryLabel(report.category)}{location && <> <span aria-hidden="true">·</span> {location}</>}
+        </span>
+        <span className="atlas-muted flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
+          <StatusBadge status={report.status} compact />
+          {report.priority && <span className={report.priority === 'high' ? 'font-semibold text-rose-800' : undefined}>
+            {t(`staff.${report.priority}`)}
+          </span>}
+          {age.label && <span className={age.tone === 'overdue' ? 'font-semibold text-rose-800' : undefined}>{age.label}</span>}
+          {report.flags?.length > 0 && (
+            <span title={t('staff.flagged', { count: report.flags.length })} className="inline-flex items-center gap-1 text-rose-800">
+              <Flag size={12} aria-hidden="true" /> {report.flags.length}
             </span>
           )}
-        </div>
-
-        <div className="flex-1 min-w-0">
-          <div className="flex justify-between items-center gap-2 mb-1">
-            <span
-              className="atlas-eyebrow truncate text-[11px] font-extrabold uppercase tracking-wider"
-            >
-              {getCategoryLabel(report.category) || report.category}
+          {votes > 0 && (
+            <span title={t('myReports.votes', { count: votes })} className="inline-flex items-center gap-1">
+              <ThumbsUp size={12} aria-hidden="true" /> {votes.toLocaleString(locale)}
             </span>
-            <div className="flex items-center gap-1.5 shrink-0">
-              {report.flags?.length > 0 && (
-                <span className="inline-flex items-center gap-0.5 text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 border border-rose-200">
-                  <Flag className="w-2.5 h-2.5" />
-                  {report.flags.length}
-                </span>
-              )}
-              {age.label && (
-                <span
-                  className={`inline-flex items-center gap-0.5 text-[9px] font-bold px-1.5 py-0.5 rounded border tabular-nums ${ageBadgeCls}`}
-                >
-                  <Clock className="w-2.5 h-2.5" />
-                  {age.label}
-                </span>
-              )}
-              <StatusBadge status={report.status} />
-            </div>
-          </div>
-
-          <p
-            className="mb-1.5 line-clamp-2 text-sm font-semibold leading-snug"
-          >
-            {report.description}
-          </p>
-
-          <div
-            className="atlas-muted mb-1.5 flex items-center gap-1.5 truncate text-[11px] font-medium"
-          >
-            <MapPin className="w-3 h-3 shrink-0" />
-            <span className="truncate tabular-nums">
-              {report.address ||
-                (hasCoords ? `${lat.toFixed(4)}°, ${lng.toFixed(4)}°` : 'No location')}
+          )}
+          {report.resolvedPhotoUrl && <CheckCircle2 size={13} className="text-emerald-700" aria-label={t('myReports.repairPhoto')} />}
+        </span>
+        <span className="atlas-muted flex min-w-0 items-center gap-1.5 text-xs">
+          <span className="min-w-0 truncate">{report.reporterId?.name || t('staff.citizenShort')}</span>
+          {verified && <ShieldCheck size={13} className="shrink-0 text-emerald-700" aria-label={t('staff.verified')} />}
+          {report.authorityId?.name && (
+            <span className="min-w-0 truncate" title={report.authorityId.name}>
+              <span aria-hidden="true">· </span>{report.authorityId.name}
             </span>
-          </div>
-
-          <div className="flex items-center justify-between gap-2 text-[10px] pt-1.5 border-t border-slate-200">
-            <div className="flex items-center gap-1.5 min-w-0">
-              <span
-                className="atlas-muted truncate font-semibold"
-              >
-                {report.reporterId?.name || 'Citizen'}
-              </span>
-              {isVerified && (
-                <ShieldCheck
-                  className="size-3 shrink-0 text-emerald-700"
-                  title="Verified Citizen"
-                />
-              )}
-              {report.resolvedPhotoUrl && (
-                <CheckCircle2
-                  className="size-3 shrink-0 text-emerald-700"
-                  title="Repair Proof Attached"
-                />
-              )}
-            </div>
-
-            <div className="flex items-center gap-2 shrink-0">
-              {report.authorityId?.name && (
-                <span
-                  className="inline-flex max-w-[120px] items-center gap-1 truncate rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600 xl:max-w-[150px]"
-                  title={report.authorityId.name}
-                >
-                  <Building2 className="w-2.5 h-2.5 shrink-0" />
-                  <span className="truncate">{report.authorityId.name}</span>
-                </span>
-              )}
-              {(report.upvoteCount ?? report.upvotes?.length ?? 0) > 0 && (
-                <span
-                  className="inline-flex items-center gap-0.5 rounded bg-teal-50 px-1.5 py-0.5 text-[10px] font-extrabold text-teal-800 tabular-nums"
-                >
-                  <ThumbsUp className="w-2.5 h-2.5" />
-                  {report.upvoteCount ?? report.upvotes?.length ?? 0}
-                </span>
-              )}
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
+          )}
+        </span>
+      </span>
+    </button>
   );
 }

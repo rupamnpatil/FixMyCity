@@ -17,7 +17,7 @@
 .public-nav-actions { gap: clamp(.45rem, 2vw, 1.65rem); font-size: .875rem; font-weight: 650; }
 .public-nav-actions select { max-width: 100%; min-height: 44px; padding-inline: .4rem; }
 .public-section-link:hover, .public-footer a:hover { text-decoration: underline; text-underline-offset: .2em; }
-.public-hero { background: linear-gradient(118deg, #fcfbf5 10%, #f4f5e9 74%, #eaf0e3); }
+.public-hero { background: var(--paper); }
 .public-hero-grid { display: grid; align-items: center; gap: 2rem; padding-block: clamp(2.3rem, 4.3vw, 4.3rem); }
 .public-kicker {
   gap: .45rem;
@@ -28,7 +28,6 @@
   text-transform: uppercase;
 }
 .public-intro h1 {
-  margin-top: 1.15rem;
   font-size: clamp(2.65rem, 4.85vw, 4.4rem);
   line-height: 1.06;
   letter-spacing: -.065em;
@@ -171,39 +170,31 @@
   margin-top: 1.15rem;
 }
 .public-report-shortcut {
-  --issue-tint: #edf2e8;
-  --issue-ink: #285847;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
   align-content: start;
   gap: .4rem .5rem;
   height: 100%;
   padding: clamp(.7rem, 1.8vw, 1.25rem);
   border: 1px solid #d6e1d5;
-  border-radius: 14px;
-  background: #fcfdfb;
+  border-radius: 10px;
+  background: #fff;
   color: var(--forest);
   transition: background-color 180ms, border-color 180ms, transform 180ms;
 }
-.public-report-shortcut--pothole { --issue-tint: #f8edda; --issue-ink: #754b13; }
-.public-report-shortcut--streetlight { --issue-tint: #f9f0cc; --issue-ink: #705609; }
-.public-report-shortcut--water { --issue-tint: #e2eff7; --issue-ink: #275879; }
 .public-report-shortcut:is(:hover, :focus-visible) { border-color: #8aa894; background: #f3f8f1; }
 .public-report-shortcut-icon {
   display: grid;
-  width: 38px;
-  height: 38px;
+  width: 22px;
+  height: 30px;
   place-items: center;
-  border-radius: 10px;
-  background: var(--issue-tint);
-  color: var(--issue-ink);
+  color: var(--moss);
 }
-.public-report-shortcut-name { grid-column: 1 / -1; margin-top: .2rem; font-size: clamp(.95rem, 1.6vw, 1.12rem); font-weight: 750; line-height: 1.3; }
-.public-report-shortcut-arrow { grid-column: 2; grid-row: 1; color: var(--moss); transition: transform 180ms; }
+.public-report-shortcut-name { font-size: clamp(.9rem, 1.6vw, 1.05rem); font-weight: 750; line-height: 1.3; overflow-wrap: anywhere; }
+.public-report-shortcut-arrow { color: var(--moss); transition: transform 180ms; }
 .public-report-shortcut-example { grid-column: 1 / -1; color: var(--muted); font-size: .86rem; line-height: 1.45; }
 @media (hover: hover) {
-  .public-report-shortcut:hover { transform: translateY(-3px); }
   .public-report-shortcut:hover .public-report-shortcut-arrow { transform: translateX(3px); }
 }
 .public-disclosure {
@@ -251,13 +242,12 @@ details[open] > .public-disclosure svg { transform: rotate(180deg); }
   display: grid;
   gap: 1.25rem;
   padding: clamp(1.15rem, 3vw, 2.25rem);
-  border: 1px solid #366957;
-  border-radius: 20px;
-  background: linear-gradient(135deg, #184f40, var(--forest) 70%);
-  color: #fff;
-  box-shadow: 0 20px 42px #123d3026;
+  border: 1px solid #dce5d9;
+  border-radius: var(--civic-radius);
+  background: #fff;
+  color: var(--forest);
 }
-.public-totals h2 { color: #f4f8f4; font-size: clamp(1.4rem, 2.4vw, 1.9rem); font-weight: 700; }
+.public-totals h2 { font-size: clamp(1.2rem, 2.4vw, 1.6rem); font-weight: 700; }
 .public-totals dl { display: grid; gap: .65rem; grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .public-totals dl > div {
   display: flex;
@@ -267,21 +257,18 @@ details[open] > .public-disclosure svg { transform: rotate(180deg); }
   justify-content: end;
   gap: .4rem;
   padding: .75rem;
-  border: 1px solid #648875;
-  border-radius: 10px;
-  background: #ffffff0a;
+  border-inline-start: 1px solid #dce5d9;
 }
-.public-totals dt { color: #dce8df; font-size: .875rem; }
+.public-totals dt { color: var(--muted); font-size: .875rem; overflow-wrap: anywhere; }
 .public-totals dd { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; font-size: clamp(1.45rem, 2.5vw, 2.25rem); font-variant-numeric: tabular-nums; font-weight: 650; line-height: 1.1; overflow-wrap: anywhere; }
-.public-totals dd svg { flex-shrink: 0; color: #b6d9bf; }
-.public-totals-message { min-height: 4rem; color: #dce8df; }
-.public-resolution { min-width: 0; padding: .75rem .9rem; border: 1px solid #648875; border-radius: 11px; background: #1e5041; }
-.public-resolution-label { display: flex; align-items: baseline; justify-content: space-between; gap: .5rem; color: #e8f4eb; font-size: .8rem; line-height: 1.3; }
-.public-resolution strong { color: #fff; font-size: 1.1rem; font-variant-numeric: tabular-nums; }
+.public-totals-message { color: var(--muted); }
+.public-resolution { min-width: 0; padding-top: .8rem; border-top: 1px solid #dce5d9; }
+.public-resolution-label { display: flex; align-items: baseline; justify-content: space-between; gap: .5rem; color: var(--muted); font-size: .8rem; line-height: 1.3; }
+.public-resolution strong { color: var(--forest); font-size: 1rem; font-variant-numeric: tabular-nums; }
 .public-resolution meter { display: block; width: 100%; height: .65rem; margin-top: .4rem; }
-.public-resolution meter::-webkit-meter-bar { height: .5rem; border: 0; border-radius: 999px; background: #113c31; }
-.public-resolution meter::-webkit-meter-optimum-value { border-radius: 999px; background: #a8e0b9; }
-.public-resolution meter::-moz-meter-bar { border-radius: 999px; background: #a8e0b9; }
+.public-resolution meter::-webkit-meter-bar { height: .4rem; border: 0; border-radius: 999px; background: #e7f0e6; }
+.public-resolution meter::-webkit-meter-optimum-value { border-radius: 999px; background: var(--moss); }
+.public-resolution meter::-moz-meter-bar { border-radius: 999px; background: var(--moss); }
 .public-guide { padding-block: clamp(2.6rem, 6vw, 5.4rem); }
 .public-section-title { font-size: clamp(1.85rem, 3.3vw, 3.15rem); line-height: 1.15; font-weight: 750; letter-spacing: -.055em; }
 .public-section-title:not(:lang(en)) { line-height: 1.3; letter-spacing: -.02em; }
@@ -302,12 +289,8 @@ details[open] > .public-disclosure svg { transform: rotate(180deg); }
 .public-guide-grid p { grid-column: 2; }
 .public-guide-grid p, .public-portals p { color: var(--muted); line-height: 1.6; }
 .public-portals { gap: 1rem; padding-bottom: clamp(2.5rem, 5vw, 5rem); }
-.public-portals article { padding: clamp(1.25rem, 3vw, 2rem); border-radius: 17px; }
-.public-portal-residents { background: linear-gradient(135deg, #113f33, #215d48); color: #fff; }
-.public-portal-staff { border: 1px solid #d6e1d3; background: #e7efdf; color: var(--forest); }
-.public-portal-icon { display: grid; width: 44px; height: 44px; place-items: center; border-radius: 10px; background: #fff9; }
-.public-portal-residents .public-portal-icon { background: #ffffff1c; }
-.public-portal-residents p { color: #e2efe8; }
+.public-portals article { padding: clamp(1rem, 3vw, 1.6rem); border: 1px solid #d6e1d3; border-radius: var(--civic-radius); background: #fff; color: var(--forest); }
+.public-portal-icon { display: grid; width: 32px; height: 32px; place-items: center; color: var(--moss); }
 .public-portals h2 { margin-block: .7rem .25rem; }
 .public-portals a, .public-faq-support { display: inline-flex; min-height: 44px; align-items: center; gap: .55rem; font-weight: 700; text-decoration: underline; text-underline-offset: .22em; }
 .public-portals a:hover, .public-faq-support:hover { text-decoration-thickness: 2px; }
@@ -356,13 +339,11 @@ details[open] > .public-disclosure svg { transform: rotate(180deg); }
   body:has(.atlas-public) .atlas-demo-switcher { bottom: max(.55rem, env(safe-area-inset-bottom)); }
   .public-section-link { display: none; }
   .public-hero-grid { gap: 1.5rem; padding-block: 2rem; }
-  .public-intro h1 { margin-top: .7rem; }
   .public-description, .public-actions { margin-top: .9rem; }
   .public-totals dl { gap: .4rem; }
   .public-totals dl > div { padding: .5rem; }
   .public-totals dt { font-size: .8rem; }
   .public-totals dd { gap: .3rem; }
-  .public-totals dd svg { width: 16px; }
   .atlas-report-preview-header { padding: .8rem .85rem .4rem; }
   .atlas-report-preview-status { padding: 0 .75rem .75rem; }
   .atlas-report-stage { gap: .2rem; font-size: .8rem; }

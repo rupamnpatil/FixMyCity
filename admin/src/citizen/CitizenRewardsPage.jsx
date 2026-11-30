@@ -99,28 +99,33 @@ export default function CitizenRewardsPage() {
 
   return (
     <div className="space-y-5">
-      <div className="civic-feature-banner space-y-4 p-5 sm:p-8" aria-busy={loading}>
-        <div className="flex flex-wrap items-start justify-between gap-3">
+      <section className="space-y-4" aria-labelledby="rewards-title" aria-busy={loading}>
+        <header className="flex flex-wrap items-start justify-between gap-3 px-1 py-1 sm:py-2">
           <div>
-            <h1 className="text-sm font-bold text-amber-300">{t('nav.rewards')}</h1>
-            <p className="mt-1 text-3xl font-black">{t('rewards.points', { count: number(stats?.points) })}</p>
+            <h1 id="rewards-title" className="civic-page-heading">{t('nav.rewards')}</h1>
+            <p className="mt-1 text-lg font-semibold text-emerald-900">{t('rewards.points', { count: number(stats?.points) })}</p>
           </div>
           <button type="button" onClick={load} disabled={loading} className="civic-button civic-button--secondary min-h-11">
             <RefreshCw size={16} aria-hidden="true" className={loading ? 'motion-safe:animate-spin' : ''} />
             {t('rewards.refresh')}
           </button>
-        </div>
-        <p className="max-w-3xl text-sm text-slate-200">{t('rewards.how')}</p>
-        <dl className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
+        </header>
+        <dl className="civic-panel grid grid-cols-2 gap-x-3 gap-y-4 p-4 sm:grid-cols-3 lg:grid-cols-5">
           {activity.map(([key, metric]) => (
-            <div key={key} className="flex flex-col-reverse rounded-xl bg-white/10 px-3 py-2.5">
-              <dt className="text-sm font-semibold text-slate-200">{t(`rewards.${key}`)}</dt>
-              <dd className="text-xl font-black text-amber-300">{number(stats?.stats?.[metric])}</dd>
+            <div key={key} className="flex min-w-0 flex-col-reverse gap-1 border-l border-[var(--civic-line)] pl-3">
+              <dt className="atlas-muted text-xs font-semibold">{t(`rewards.${key}`)}</dt>
+              <dd className="text-xl font-bold tabular-nums">{number(stats?.stats?.[metric])}</dd>
             </div>
           ))}
         </dl>
-        <p className="max-w-3xl text-xs text-slate-200">{t('rewards.explain')}</p>
-      </div>
+        <details className="px-1 text-sm">
+          <summary className="w-fit cursor-pointer py-2 font-semibold text-emerald-900">{t('rewards.rules')}</summary>
+          <div className="atlas-muted max-w-3xl space-y-1.5 pb-2 leading-relaxed">
+            <p>{t('rewards.how')}</p>
+            <p>{t('rewards.explain')}</p>
+          </div>
+        </details>
+      </section>
       {error && <p role="alert" className="rounded-xl bg-amber-50 p-3 text-sm text-amber-900">{t('rewards.stale')}</p>}
 
       <div className="grid lg:grid-cols-2 gap-5">
@@ -129,7 +134,7 @@ export default function CitizenRewardsPage() {
             <Award className="w-4 h-4 text-[#0F766E]" />
             <span>{t('rewards.badges')}</span>
           </h2>
-          <div className="grid grid-cols-2 gap-2.5">
+          <div className="divide-y divide-[var(--civic-line)]">
             {(stats?.allBadges || []).map((b) => {
               const earned = (stats?.badges || []).includes(b.id);
               const [metric, goal] = milestones[b.id] || [];
@@ -137,17 +142,13 @@ export default function CitizenRewardsPage() {
               return (
                 <div
                   key={b.id}
-                  className={`p-3 rounded-xl border text-xs font-bold ${
-                    earned
-                      ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-                      : 'bg-slate-50 border-slate-200 text-slate-400'
-                  }`}
+                  className={`py-3 text-sm ${earned ? 'text-emerald-900' : 'text-slate-700'}`}
                 >
-                  <p>{badgeLabel(b)}</p>
-                  <p className="text-[10px] mt-1 font-semibold">
-                    {t(earned ? 'rewards.earned' : 'rewards.locked')}
-                  </p>
-                  {goal && <div className="mt-2 flex items-center gap-2 text-sm text-slate-700"><progress className="h-2 min-w-0 flex-1 accent-emerald-600" aria-label={badgeLabel(b)} value={progress} max={goal} />{number(progress)}/{number(goal)}</div>}
+                  <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+                    <p className="font-semibold">{badgeLabel(b)}</p>
+                    <p className="atlas-muted text-xs">{t(earned ? 'rewards.earned' : 'rewards.locked')}</p>
+                  </div>
+                  {goal && <div className="atlas-muted mt-1.5 flex items-center gap-2 text-xs"><progress className="h-1.5 min-w-0 flex-1 accent-emerald-600" aria-label={badgeLabel(b)} value={progress} max={goal} />{number(progress)}/{number(goal)}</div>}
                 </div>
               );
             })}

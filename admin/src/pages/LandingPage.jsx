@@ -1,6 +1,6 @@
 import React, { lazy, Suspense, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowDown, ArrowRight, Building2, Camera, CheckCheck, ChevronDown, ChevronRight, CircleHelp, ClipboardList, Construction, Droplets, Landmark, Lightbulb, MapPin, ShieldCheck, Trash2, Users, Waypoints } from 'lucide-react';
+import { ArrowDown, ArrowRight, Building2, Camera, ChevronDown, ChevronRight, CircleHelp, ClipboardList, Construction, Droplets, Lightbulb, MapPin, ShieldCheck, Trash2, Users, Waypoints } from 'lucide-react';
 import { motion, useReducedMotion } from 'framer-motion';
 import { useAuth, homeFor } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
@@ -20,9 +20,9 @@ const moreReportTypes = CATEGORIES.filter(({ id }) => !reportShortcuts.some(({ c
 const faqTopics = ['account', 'duplicates', 'routing', 'repairs'];
 const ReportPreview = import.meta.env.MODE === 'demo' ? lazy(() => import('../components/ReportPreview')) : null;
 const publicMetrics = [
-  [ClipboardList, 'reports', 'reportCount'],
-  [CheckCheck, 'resolved', 'resolvedCount'],
-  [Landmark, 'wards', 'wardCount'],
+  ['reports', 'reportCount'],
+  ['resolved', 'resolvedCount'],
+  ['wards', 'wardCount'],
 ];
 
 export default function LandingPage() {
@@ -37,7 +37,7 @@ export default function LandingPage() {
       try {
         const { data } = await client.get('/public/stats', { signal: controller.signal, timeout: 15000 });
         if (controller.signal.aborted) return;
-        const valid = publicMetrics.every(([, , key]) => Number.isSafeInteger(data?.[key]) && data[key] >= 0)
+        const valid = publicMetrics.every(([, key]) => Number.isSafeInteger(data?.[key]) && data[key] >= 0)
           && data.resolvedCount <= data.reportCount;
         setStats(valid ? data : null);
       } catch {
@@ -61,10 +61,10 @@ export default function LandingPage() {
       <h2 id="public-totals-heading">{t(demoMode ? 'landing.demo' : 'landing.city')}</h2>
       {stats ? <>
         <dl>
-          {publicMetrics.map(([Icon, label, key]) => (
+          {publicMetrics.map(([label, key]) => (
             <div key={key}>
               <dt>{t('landing.' + label)}</dt>
-              <dd><Icon size={21} aria-hidden="true" />{stats[key].toLocaleString(`${lang}-IN`)}</dd>
+              <dd>{stats[key].toLocaleString(`${lang}-IN`)}</dd>
             </div>
           ))}
         </dl>
@@ -104,7 +104,6 @@ export default function LandingPage() {
         <section className="public-hero">
           <div className="public-container public-hero-grid">
             <div className="public-intro civic-enter">
-              <p className="public-kicker"><MapPin size={15} aria-hidden="true" />{t('landing.label')}</p>
               <h1>{t('landing.lead')} <em>{t('landing.accent')}</em></h1>
               <p className="public-description">{t('landing.description')}</p>
               <div className="public-actions">
@@ -130,7 +129,7 @@ export default function LandingPage() {
               <ul className="public-report-shortcut-grid">
                 {reportShortcuts.map(({ category, Icon }) => (
                   <li key={category}>
-                    <Link to={categoryPath(category)} aria-label={getCategoryLabel(category)} aria-describedby={`issue-example-${category}`} className={`public-report-shortcut public-report-shortcut--${category}`}>
+                    <Link to={categoryPath(category)} aria-label={getCategoryLabel(category)} aria-describedby={`issue-example-${category}`} className="public-report-shortcut">
                       <span className="public-report-shortcut-icon"><Icon size={19} aria-hidden="true" /></span>
                       <span className="public-report-shortcut-name">{getCategoryLabel(category)}</span>
                       <ArrowRight size={16} className="public-report-shortcut-arrow" aria-hidden="true" />

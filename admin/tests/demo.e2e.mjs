@@ -276,7 +276,18 @@ test('demo completes resident-to-officer workflow and isolates super-admin route
     await page.getByText('No reports match this status.', { exact: true }).waitFor();
     await page.getByRole('button', { name: 'Show all my reports' }).click();
     await pastRepair.waitFor();
+    const reportList = page.getByRole('region', { name: 'My Reports', exact: true }).getByRole('list');
+    assert.equal(await reportList.getByRole('listitem').count(), 2);
+    await capture('my-reports-mobile');
+    await page.setViewportSize({ width: 320, height: 780 });
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const reportBounds = await myReport.boundingBox();
+    const repairBounds = await pastRepair.boundingBox();
+    assert.equal(reportBounds.x, repairBounds.x);
+    assert.ok(repairBounds.y >= reportBounds.y + reportBounds.height, 'Reports stay in one column on desktop');
+    await capture('my-reports-desktop');
+    await page.setViewportSize({ width: 390, height: 844 });
 
     await selectRole('Ward Officer');
     await page.waitForURL('**/admin');
@@ -289,6 +300,8 @@ test('demo completes resident-to-officer workflow and isolates super-admin route
     assert.equal(await mobileMenu.getAttribute('aria-expanded'), 'false');
     await page.getByRole('button', { name: 'Table', exact: true }).click();
     assert.equal(await page.getByRole('button', { name: 'Table', exact: true }).getAttribute('aria-pressed'), 'true');
+    const moreFilters = page.getByText('More filters', { exact: true });
+    await moreFilters.click();
     const queueCategory = page.getByLabel('Filter tickets by category');
     const queueSearch = page.getByRole('searchbox', { name: 'Search tickets' });
     const selectAllTickets = page.getByRole('checkbox', { name: 'Select all tickets on this page' });
@@ -299,6 +312,7 @@ test('demo completes resident-to-officer workflow and isolates super-admin route
     assert.equal(await page.getByRole('button', { name: 'Apply Status' }).count(), 0);
     assert.equal(await selectAllTickets.isChecked(), false);
     await queueCategory.selectOption('pothole');
+    await moreFilters.click();
     await queueSearch.fill('community park');
     await page.getByRole('button', { name: 'Remove filter community park' }).click();
     assert.equal(await queueSearch.inputValue(), '');

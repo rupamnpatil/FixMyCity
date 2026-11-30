@@ -3,7 +3,7 @@ import {
   Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, Pie, PieChart,
   ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from 'recharts';
-import { ChartNoAxesCombined, Clock3, Flag, Gauge, RefreshCw, ThumbsUp } from 'lucide-react';
+import { RefreshCw } from 'lucide-react';
 import { useReducedMotion } from 'framer-motion';
 import client from '../api/client';
 import SkeletonList from '../components/SkeletonList';
@@ -89,14 +89,14 @@ export default function AnalyticsPage() {
   const timingCount = analytics?.timedResolutionCount;
   const hasTiming = timingCount > 0 && analytics.avgHours != null && Number.isFinite(Number(analytics.avgHours));
   const metrics = analytics ? [
-    [t('analytics.total'), analytics.totalReports, ChartNoAxesCombined],
+    [t('analytics.total'), analytics.totalReports],
     [t('analytics.rate'), analytics.totalReports > 0 && Number.isFinite(analytics.resolutionRate)
-      ? (analytics.resolutionRate / 100).toLocaleString(locale, { style: 'percent', maximumFractionDigits: 2 }) : null, Gauge,
+      ? (analytics.resolutionRate / 100).toLocaleString(locale, { style: 'percent', maximumFractionDigits: 2 }) : null,
     analytics.byStatus && analytics.totalReports > 0 ? t('analytics.marked', { resolved: analytics.byStatus.resolved ?? 0, total: analytics.totalReports }) : undefined],
-    [t('analytics.avg'), hasTiming ? formatDuration(analytics.avgHours, t) : null, Clock3,
+    [t('analytics.avg'), hasTiming ? formatDuration(analytics.avgHours, t) : null,
     hasTiming ? t(timingCount === 1 ? 'analytics.timingOne' : 'analytics.timingMany', { count: timingCount }) : t('analytics.noTime')],
-    [t('analytics.votes'), analytics.totalUpvotes, ThumbsUp],
-    [t('analytics.flagged'), analytics.flaggedCount, Flag],
+    [t('analytics.votes'), analytics.totalUpvotes],
+    [t('analytics.flagged'), analytics.flaggedCount],
   ] : [];
   return (
     <main className="h-full overflow-y-auto bg-slate-50 p-4 sm:p-6">
@@ -119,16 +119,15 @@ export default function AnalyticsPage() {
         {!analytics && refreshing && <div aria-hidden="true"><SkeletonList count={4} heightClass="h-24" /></div>}
         {analytics && <>
           <h2 className="text-sm font-semibold text-slate-700">{t('analytics.allTime')}</h2>
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-            {metrics.map(([label, value, Icon, detail]) => (
-              <div key={label} className="civic-panel p-4">
-                <Icon size={19} className="text-blue-700" aria-hidden="true" />
-                <p className="mt-3 font-mono text-2xl font-bold">{value?.toLocaleString(locale) ?? '—'}</p>
-                <p className="text-sm text-slate-600">{label}</p>
-                {detail && <p className="mt-1 text-xs text-slate-600">{detail}</p>}
+          <dl className="civic-panel grid grid-cols-2 gap-y-5 p-4 sm:grid-cols-3 xl:grid-cols-5">
+            {metrics.map(([label, value, detail]) => (
+              <div key={label} className="min-w-0 border-l border-[var(--civic-line)] px-3">
+                <dt className="atlas-muted text-sm">{label}</dt>
+                <dd className="mt-1 text-xl font-bold tabular-nums">{value?.toLocaleString(locale) ?? '—'}</dd>
+                {detail && <dd className="atlas-muted mt-1 text-xs">{detail}</dd>}
               </div>
             ))}
-          </div>
+          </dl>
           <div className="grid gap-4 lg:grid-cols-2">
             <ChartPanel title={t('analytics.week')} data={week} emptyMessage={t('analytics.weekEmpty')}>
               <ResponsiveContainer>
