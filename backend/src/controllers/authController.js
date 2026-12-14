@@ -2,6 +2,7 @@ const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const User = require('../models/User');
+const { readResidence } = require('../services/residenceService');
 const { isSmsGatewayConfigured, normalizeIndianMobile, sendSmsOtp } = require('../services/smsService');
 const { isEmailGatewayConfigured, sendEmailOtp } = require('../services/emailService');
 const disconnectUser = require('../sockets/disconnectUser');
@@ -115,6 +116,9 @@ exports.register = async (req, res) => {
     return res.status(409).json({ success: false, message: 'Email already registered' });
   }
 
+  const residence = await readResidence(req.body.residence);
+  if (residence.error) return res.status(400).json({ success: false, message: residence.error });
+
   // Public registration always creates a citizen account; admins are provisioned internally.
   const user = await User.create({
     name: String(name).trim(),
@@ -123,6 +127,7 @@ exports.register = async (req, res) => {
     phone: phone ? String(phone).trim() : '',
     role: 'citizen',
     authorityId: null,
+    ...(residence.value ? { residence: residence.value } : {}),
   });
 
   const token = signToken(user);

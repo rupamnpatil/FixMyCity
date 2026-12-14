@@ -23,6 +23,7 @@ import StatusBadge from './StatusBadge';
 import { CATEGORY_LABEL } from '../utils/categories';
 import { demoMode } from '../services/config';
 import LocationSearch from './LocationSearch';
+import { departmentColors } from '../utils/departments';
 
 const STATUS_COLOR = {
   submitted: '#D97706',
@@ -90,56 +91,51 @@ function createPinIcon(report, isSelected) {
   });
 }
 
+function reportPosition(report) {
+  const coordinates = report?.location?.coordinates;
+  if (!Array.isArray(coordinates) || coordinates.length !== 2) return null;
+  const [lng, lat] = coordinates;
+  return Number.isFinite(lng) && Math.abs(lng) <= 180 && Number.isFinite(lat) && Math.abs(lat) <= 90 ? [lat, lng] : null;
+}
+
 function FitBounds({ reports, selected, mapTarget }) {
   const map = useMap();
   const hasFittedRef = useRef(false);
 
   useEffect(() => {
+    const container = map.getContainer();
+    if (!container.clientWidth || !container.clientHeight) return;
+    map.invalidateSize({ pan: false, animate: false });
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const move = (position, zoom) => {
+      if (reduced) map.setView(position, zoom, { animate: false });
+      else map.flyTo(position, zoom, { duration: 0.65 });
+    };
     if (mapTarget && Number.isFinite(mapTarget.lat) && Number.isFinite(mapTarget.lng)) {
-      map.flyTo([mapTarget.lat, mapTarget.lng], mapTarget.zoom || 13, { duration: 0.9 });
+      move([mapTarget.lat, mapTarget.lng], mapTarget.zoom || 13);
       return;
     }
 
-    if (selected && selected.location?.coordinates?.length === 2) {
-      map.flyTo([selected.location.coordinates[1], selected.location.coordinates[0]], 16, {
-        duration: 0.9,
-      });
+    const position = reportPosition(selected);
+    if (position) {
+      move(position, 16);
       return;
     }
 
     if (hasFittedRef.current) return;
 
-    const validReports = (reports || []).filter(
-      (r) => r.location?.coordinates && r.location.coordinates.length === 2
-    );
-    if (validReports.length === 0) return;
+    const positions = (reports || []).map(reportPosition).filter(Boolean);
+    if (positions.length === 0) return;
 
     hasFittedRef.current = true;
-    const bounds = L.latLngBounds(
-      validReports.map((r) => [r.location.coordinates[1], r.location.coordinates[0]])
-    );
-    map.fitBounds(bounds, { padding: [50, 50], maxZoom: 15 });
+    const bounds = L.latLngBounds(positions);
+    map.fitBounds(bounds, { padding: [36, 36], maxZoom: 15, animate: !reduced });
   }, [selected?._id, mapTarget, reports, map]);
 
   return null;
 }
 
 const DEFAULT_CENTER = demoMode ? [18.5204, 73.8567] : [19.076, 72.877];
-
-const QUICK_DISTRICTS = [
-  { label: 'Palghar', lat: 19.6967, lng: 72.765, zoom: 13 },
-  { label: 'Vasai-Virar', lat: 19.3833, lng: 72.825, zoom: 13 },
-  { label: 'Thane', lat: 19.2183, lng: 72.9781, zoom: 13 },
-  { label: 'Mumbai', lat: 19.076, lng: 72.8777, zoom: 13 },
-];
-
-const DEPT_COLORS = {
-  Roads: '#1D4ED8',
-  Electrical: '#D97706',
-  Sanitation: '#059669',
-  Water: '#0F766E',
-  General: '#0B1F3A',
-};
 
 export default function ReportMap({
   reports,
@@ -157,9 +153,19 @@ export default function ReportMap({
     }
   }, [selected?._id]);
 
-  const validReports = useMemo(() => (reports || []).filter(
-    (r) => r.location?.coordinates && r.location.coordinates.length === 2
-  ), [reports]);
+  const validReports = useMemo(() => (reports || []).filter((report) => reportPosition(report)), [reports]);
+  const wardShapes = useMemo(() => {
+    const wards = new Map();
+    for (const authority of authorities) {
+      const ring = authority.boundary?.coordinates?.[0];
+      if (!Array.isArray(ring) || ring.length < 3) continue;
+      const key = authority.wardId || authority._id;
+      if (authority.wardId && wards.has(key)) continue;
+      const positions = ring.map(([lng, lat]) => [lat, lng]);
+      wards.set(key, { key, label: authority.wardName || authority.name, department: authority.department, positions });
+    }
+    return [...wards.values()];
+  }, [authorities]);
   const findLocal = useCallback((query) => {
     const words = query.toLowerCase().split(/[\s,]+/).filter(Boolean);
     return validReports.filter((report) => {
@@ -188,17 +194,20 @@ export default function ReportMap({
         </div>
 
         <div className="pointer-events-auto hidden md:flex items-center gap-1 bg-white/95 backdrop-blur-md p-1 rounded-xl shadow-md border border-slate-200">
-          {QUICK_DISTRICTS.map((d) => (
+          {wardShapes.slice(0, 4).map((ward) => (
             <button
-              key={d.label}
+              key={ward.key}
               type="button"
-              onClick={() => setLocalTarget({ lat: d.lat, lng: d.lng, zoom: d.zoom })}
+              onClick={() => {
+                const { lat, lng } = L.latLngBounds(ward.positions).getCenter();
+                setLocalTarget({ lat, lng, zoom: 13 });
+              }}
               className="text-[11px] font-bold px-2.5 py-1 rounded-lg text-slate-700 hover:bg-slate-100 hover:text-[#0B1F3A] transition cursor-pointer"
             >
-              {d.label}
+              {ward.label}
             </button>
           ))}
-          {authorities.length > 0 && (
+          {wardShapes.length > 0 && (
             <>
               <div className="w-px h-4 bg-slate-200 mx-0.5" />
               <button
@@ -242,15 +251,12 @@ export default function ReportMap({
         />
 
         {showWards &&
-          authorities.map((auth) => {
-            const ring = auth.boundary?.coordinates?.[0];
-            if (!Array.isArray(ring) || ring.length < 3) return null;
-            const positions = ring.map(([lng, lat]) => [lat, lng]);
-            const color = DEPT_COLORS[auth.department] || '#0B1F3A';
+          wardShapes.map((ward) => {
+            const color = departmentColors[ward.department] || '#0B1F3A';
             return (
               <Polygon
-                key={auth._id}
-                positions={positions}
+                key={ward.key}
+                positions={ward.positions}
                 pathOptions={{
                   color,
                   weight: 1.8,
@@ -261,7 +267,7 @@ export default function ReportMap({
               >
                 <Tooltip sticky direction="center">
                   <span className="text-[11px] font-bold">
-                    {auth.name} ({auth.department})
+                    {ward.label}
                   </span>
                 </Tooltip>
               </Polygon>

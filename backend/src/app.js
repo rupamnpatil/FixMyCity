@@ -108,11 +108,16 @@ app.use((req, res, next) => {
 app.get('/api/public/stats', async (req, res) => {
   const [rows, wardCount] = await Promise.all([
     Report.aggregate([{ $group: { _id: '$status', count: { $sum: 1 } } }]),
-    Authority.countDocuments(),
+    Authority.countDocuments({ wardId: null }),
   ]);
   const reportCount = rows.reduce((total, row) => total + row.count, 0);
   const resolvedCount = rows.find((row) => row._id === 'resolved')?.count ?? 0;
   res.set('Cache-Control', 'public, max-age=60').json({ reportCount, resolvedCount, wardCount });
+});
+
+app.get('/api/public/wards', async (_req, res) => {
+  const wards = await Authority.find({ wardId: null }).select('name').sort({ name: 1 }).lean();
+  res.json({ wards });
 });
 
 app.use('/api/auth', authRoutes);

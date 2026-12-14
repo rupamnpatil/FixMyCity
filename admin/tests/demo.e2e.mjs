@@ -6,6 +6,162 @@ import { resolve } from 'node:path';
 import { chromium } from 'playwright-core';
 import { createServer } from 'vite';
 
+test('a super admin assigns a ward department and its officer receives only that queue', { timeout: 45000 }, async () => {
+  const server = await createServer({ mode: 'demo', server: { host: '127.0.0.1', port: 0 } });
+  await server.listen();
+  const base = `http://127.0.0.1:${server.httpServer.address().port}`;
+  let browser;
+  try {
+    browser = await chromium.launch({ channel: process.env.FIXMYCITY_TEST_BROWSER || 'chrome', headless: true });
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' });
+    page.setDefaultTimeout(15000);
+    await page.route('**/*', (route) => route.request().url().startsWith(base) ? route.continue() : route.abort());
+    const switchRole = async (name) => {
+      await page.getByLabel('Demo role switcher').click();
+      await page.getByRole('button', { name, exact: true }).click();
+    };
+    await page.goto(base);
+    await switchRole('Super Admin');
+    await page.waitForURL('**/admin/super');
+    await page.goto(`${base}/admin/super/authorities`);
+    await page.getByRole('button', { name: 'Ward 01', exact: true }).click();
+    await page.getByRole('button', { name: 'Add department' }).click();
+    await page.getByLabel('Department', { exact: true }).selectOption('Water');
+    await page.locator('form').getByRole('button', { name: 'Add department', exact: true }).click();
+    await page.getByRole('article', { name: 'Ward 01 · Water' }).getByRole('link', { name: 'Assign officers' }).click();
+    const officer = page.getByRole('row').filter({ hasText: 'Demo Roads Officer' });
+    await officer.getByLabel('Choose a ward and department').selectOption({ label: 'Ward 01 · Water' });
+    await page.getByText('Officer team updated.', { exact: true }).waitFor();
+
+    await switchRole('Verified Citizen');
+    await page.waitForURL('**/app/feed');
+    const submitted = await page.evaluate(async () => {
+      const { default: client } = await import('/src/services/api.ts');
+      const { default: photoUrl } = await import('/src/assets/demo/road-before.webp');
+      const photo = await (await fetch(photoUrl)).blob();
+      async function send(category, description) {
+        const form = new FormData();
+        for (const [field, value] of Object.entries({ category, description, lat: '18.503', lng: '73.806', address: 'Ward 01' })) {
+          form.append(field, value);
+        }
+        form.append('photo', photo, 'sample.webp');
+        return (await client.post('/reports', form)).data.report;
+      }
+      return Promise.all([send('water', 'Sample leak near the path'), send('pothole', 'Sample pothole near the path')]);
+    });
+    assert.equal(submitted[0].authorityId.department, 'Water');
+    assert.equal(submitted[1].authorityId.department, 'Roads');
+
+    await switchRole('Super Admin');
+    await page.waitForURL('**/admin/super');
+    await page.goto(`${base}/admin`);
+    const mobileMenu = page.getByRole('button', { name: 'Toggle navigation' });
+    await mobileMenu.click();
+    assert.equal(await mobileMenu.getAttribute('aria-expanded'), 'true');
+    await page.keyboard.press('Escape');
+    assert.equal(await mobileMenu.getAttribute('aria-expanded'), 'false');
+    assert.equal(await mobileMenu.evaluate((element) => document.activeElement === element), true);
+    await page.getByText('More filters', { exact: true }).click();
+    const departmentFilter = page.getByLabel('Filter tickets by department');
+    await departmentFilter.waitFor();
+    assert.equal(await departmentFilter.locator('option').count(), 11);
+    await departmentFilter.selectOption('Water');
+    await page.getByRole('button', { name: 'Done', exact: true }).click();
+    const waterTicket = page.getByRole('button', { name: /Sample leak near the path/ });
+    await waterTicket.waitFor();
+    assert.equal(await page.getByRole('button', { name: /Sample pothole near the path/ }).count(), 0);
+    await page.getByRole('button', { name: 'Needs attention', exact: true }).click();
+    await page.getByRole('button', { name: /Sample pothole near the path/ }).waitFor();
+    assert.equal(await waterTicket.count(), 0);
+    await page.getByRole('button', { name: 'Needs attention', exact: true }).click();
+    await waterTicket.waitFor();
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    if (process.env.FIXMYCITY_SCREENSHOTS) {
+      await mkdir(process.env.FIXMYCITY_SCREENSHOTS, { recursive: true });
+      await page.screenshot({ path: resolve(process.env.FIXMYCITY_SCREENSHOTS, 'operations-mobile.png'), animations: 'disabled' });
+    }
+    await waterTicket.click();
+    const closeTicket = page.getByRole('button', { name: 'Close Inspector (Esc)' });
+    await closeTicket.waitFor();
+    assert.equal(await closeTicket.evaluate((element) => document.activeElement === element), true);
+    await page.keyboard.press('Escape');
+    await page.getByRole('dialog', { name: 'Report details' }).waitFor({ state: 'hidden' });
+    assert.equal(await waterTicket.evaluate((element) => document.activeElement === element), true);
+    await page.setViewportSize({ width: 320, height: 680 });
+    await page.getByRole('button', { name: 'Full Map', exact: true }).click();
+    await page.getByRole('region', { name: 'Full Map', exact: true }).getByRole('searchbox').waitFor();
+    await page.getByRole('button', { name: 'List', exact: true }).click();
+    await waterTicket.waitFor();
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+
+    await switchRole('Ward Officer');
+    await page.waitForURL('**/admin');
+    const visible = await page.evaluate(async ([water, roads]) => {
+      const { default: client } = await import('/src/services/api.ts');
+      const queue = (await client.get('/reports')).data.reports.map(({ _id }) => _id);
+      const other = await client.get(`/reports/${roads}`).then(() => 200, (error) => error.response.status);
+      return { queueHasWater: queue.includes(water), queueHasRoads: queue.includes(roads), other };
+    }, submitted.map(({ _id }) => _id));
+    assert.deepEqual(visible, { queueHasWater: true, queueHasRoads: false, other: 403 });
+  } finally {
+    await browser?.close();
+    await server.close();
+  }
+});
+
+test('citizens can save a private residence at sign-up and edit it from Profile', { timeout: 45000 }, async () => {
+  const server = await createServer({ mode: 'demo', server: { host: '127.0.0.1', port: 0 } });
+  await server.listen();
+  const base = `http://127.0.0.1:${server.httpServer.address().port}`;
+  let browser;
+  try {
+    browser = await chromium.launch({ channel: process.env.FIXMYCITY_TEST_BROWSER || 'chrome', headless: true });
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true, reducedMotion: 'reduce' });
+    page.setDefaultTimeout(12000);
+    await page.route('**/*', (route) => route.request().url().startsWith(base) ? route.continue() : route.abort());
+    await page.goto(`${base}/signup`);
+    await page.locator('input[type=text]').fill('Demo Resident');
+    await page.locator('input[type=email]').fill('residence-tester@fixmycity.example');
+    await page.locator('input[type=password]').nth(0).fill('DemoPass#123');
+    await page.locator('input[type=password]').nth(1).fill('DemoPass#123');
+    await page.getByRole('checkbox', { name: 'Add my permanent address (optional)' }).check();
+    await page.getByLabel('Permanent address', { exact: true }).fill('12 Example Road, Ward Centre');
+    await page.getByLabel('Your ward', { exact: true }).selectOption('ward-01');
+    assert.equal(await page.getByRole('checkbox', { name: 'Email me alerts for my ward and the city' }).isChecked(), true);
+    await page.getByRole('button', { name: 'Create Citizen Account' }).click();
+    await page.waitForURL('**/verify-otp');
+    const shownCode = page.locator('span.font-mono').filter({ hasText: /^\d{6}$/ });
+    await page.getByLabel('Six-digit verification code').fill(await shownCode.innerText());
+    await page.getByRole('button', { name: 'Verify & Continue' }).click();
+    await page.waitForURL('**/app/feed');
+
+    await page.goto(`${base}/app/profile`);
+    const residence = page.getByRole('region', { name: 'Permanent residence' });
+    const address = residence.getByLabel('Permanent address', { exact: true });
+    const emailAlerts = residence.getByRole('checkbox', { name: 'Email me alerts for my ward and the city' });
+    assert.equal(await address.inputValue(), '12 Example Road, Ward Centre');
+    const sessionUser = await page.evaluate(async () => {
+      const { default: client } = await import('/src/services/api.ts');
+      return (await client.get('/auth/me')).data.user;
+    });
+    assert.equal(sessionUser.residence, undefined);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    await address.fill('14 Example Road, Ward Centre');
+    await emailAlerts.uncheck();
+    await residence.getByRole('button', { name: 'Save residence' }).click();
+    await page.getByText('Residence details saved.').waitFor();
+    await page.reload();
+    assert.equal(await address.inputValue(), '14 Example Road, Ward Centre');
+    assert.equal(await emailAlerts.isChecked(), false);
+    await residence.getByRole('button', { name: 'Remove address' }).click();
+    await page.getByText('Residence details removed.').waitFor();
+    assert.equal(await address.inputValue(), '');
+  } finally {
+    await browser?.close();
+    await server.close();
+  }
+});
+
 test('demo completes resident-to-officer workflow and isolates super-admin routes', { timeout: 60000 }, async () => {
   const server = await createServer({ mode: 'demo', server: { host: '127.0.0.1', port: 0 } });
   await server.listen();
@@ -144,7 +300,7 @@ test('demo completes resident-to-officer workflow and isolates super-admin route
 
     await selectRole('Verified Citizen');
     await page.waitForURL('**/app/feed');
-    const pothole = page.getByText('Pothole on Paud Road near the bus stop', { exact: true });
+    const pothole = page.getByText('Pothole near the bus stop', { exact: true });
     const blockedDrain = page.getByText('Blocked drain near the school entrance', { exact: true });
     await pothole.waitFor();
     await blockedDrain.waitFor();
@@ -160,7 +316,7 @@ test('demo completes resident-to-officer workflow and isolates super-admin route
     await statusFilters.getByRole('button', { name: 'All', exact: true }).click();
     await pothole.waitFor();
     const feedSearch = page.getByRole('searchbox');
-    await feedSearch.fill('Kothrud pothole');
+    await feedSearch.fill('Ward 01 pothole');
     await feedSearch.press('Enter');
     await page.getByRole('status').filter({ hasText: 'Reports shown (2)' }).waitFor();
     await page.getByRole('button', { name: 'Clear search', exact: true }).click();
@@ -174,7 +330,7 @@ test('demo completes resident-to-officer workflow and isolates super-admin route
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     await capture('citizen-mobile');
     assert.equal((await request('get', '/users')).status, 403);
-    assert.equal((await request('post', '/reports/pune-1001/upvote')).status, 400);
+    assert.equal((await request('post', '/reports/demo-report-1001/upvote')).status, 400);
     await page.getByRole('link', { name: 'Map', exact: true }).click();
     await page.waitForURL('**/app/map');
     await page.context().grantPermissions(['geolocation'], { origin: base });
@@ -196,11 +352,11 @@ test('demo completes resident-to-officer workflow and isolates super-admin route
     await page.getByRole('button', { name: 'Vote for existing report' }).waitFor();
     await page.getByRole('button', { name: 'Add photo to existing report' }).waitFor();
     const locationSearch = page.getByLabel('Search for a report location');
-    await locationSearch.fill('Karve');
+    await locationSearch.fill('Market');
     await locationSearch.press('Enter');
-    await page.getByRole('button', { name: 'Karve Road, Kothrud', exact: true }).click();
+    await page.getByRole('button', { name: 'Market entrance, Ward 01', exact: true }).click();
     const reportAddress = page.getByLabel('Address or nearby landmark');
-    assert.equal(await reportAddress.inputValue(), 'Karve Road, Kothrud');
+    assert.equal(await reportAddress.inputValue(), 'Market entrance, Ward 01');
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     await page.goto(`${base}/app/report?lat=18.5121`);
     await page.getByText('No location selected', { exact: true }).waitFor();
@@ -249,10 +405,10 @@ test('demo completes resident-to-officer workflow and isolates super-admin route
     await page.waitForURL('**/app/ticket/*');
     const reportId = new URL(page.url()).pathname.split('/').at(-1);
     const submittedReport = (await request('get', `/reports/${reportId}`)).data.report;
-    assert.equal(submittedReport.authorityId._id, 'kothrud');
+    assert.equal(submittedReport.authorityId._id, 'ward-01');
     assert.deepEqual(submittedReport.location.coordinates, [73.8081, 18.5121]);
     assert.equal(submittedReport.address, 'Community park, east gate');
-    const vote = await request('post', '/reports/pune-1002/upvote');
+    const vote = await request('post', '/reports/demo-report-1002/upvote');
     assert.equal(vote.data.upvoted, true);
     const rewards = (await request('get', '/users/me/stats')).data;
     assert.equal(rewards.stats.reportCount, previousRewards.stats.reportCount + 1);
@@ -265,7 +421,7 @@ test('demo completes resident-to-officer workflow and isolates super-admin route
 
     await page.getByRole('link', { name: 'My Reports', exact: true }).click();
     const myReport = page.getByRole('link', { name: /Demo pothole beside the community park gate/ });
-    const pastRepair = page.getByRole('link', { name: /Pothole on Paud Road near the bus stop/ });
+    const pastRepair = page.getByRole('link', { name: /Pothole near the bus stop/ });
     await myReport.waitFor();
     await pastRepair.getByText('Repair photo', { exact: true }).waitFor();
     await page.getByRole('button', { name: 'Open 1', exact: true }).click();
@@ -319,7 +475,7 @@ test('demo completes resident-to-officer workflow and isolates super-admin route
     assert.equal(await queueCategory.inputValue(), 'pothole');
     await page.getByRole('button', { name: 'Clear all filters' }).click();
     assert.equal(await queueCategory.inputValue(), '');
-    assert.equal((await request('get', '/reports/pune-1003')).status, 403);
+    assert.equal((await request('get', '/reports/demo-report-1003')).status, 403);
     assert.equal((await request('patch', `/reports/${reportId}/status`, { status: 'resolved', note: 'Fixed the pothole.' })).status, 400);
     await page.setViewportSize({ width: 1440, height: 900 });
     assert.equal(await mobileMenu.isVisible(), false);
@@ -342,7 +498,7 @@ test('demo completes resident-to-officer workflow and isolates super-admin route
     await page.goto(`${base}/admin/analytics`);
     await page.getByRole('heading', { name: 'Report Stats', exact: true }).waitFor();
     await page.getByRole('heading', { name: 'Reports by ward' }).waitFor();
-    assert.equal((await request('get', '/reports/analytics')).data.analytics.wardBreakdown.every((ward) => ward.id === 'kothrud'), true);
+    assert.equal((await request('get', '/reports/analytics')).data.analytics.wardBreakdown.every((ward) => ward.id === 'ward-01'), true);
     await page.goto(`${base}/admin/super`);
     await page.waitForURL('**/admin');
     assert.equal(await page.getByRole('heading', { name: 'Super Admin' }).count(), 0);
@@ -352,17 +508,19 @@ test('demo completes resident-to-officer workflow and isolates super-admin route
     await capture('super-admin-desktop');
     assert.equal((await request('get', '/users')).data.users.length, 12);
     await page.getByRole('link', { name: /Wards and teams/ }).click();
-    await page.getByLabel('Test latitude', { exact: true }).fill('18.5099');
-    await page.getByLabel('Test longitude', { exact: true }).fill('73.8081');
+    await page.getByRole('button', { name: 'Test routing', exact: true }).click();
+    await page.getByText('Enter coordinates', { exact: true }).click();
+    await page.getByLabel('Latitude', { exact: true }).fill('18.5099');
+    await page.getByLabel('Longitude', { exact: true }).fill('73.8081');
     await page.getByRole('button', { name: 'Check Ward' }).click();
     await page.getByText('1 active officer handles reports for this team.', { exact: true }).waitFor();
-    assert.equal((await request('get', '/authorities/locate?lat=18.5099&lng=73.8081&category=pothole')).data.authority._id, 'kothrud');
+    assert.equal((await request('get', '/authorities/locate?lat=18.5099&lng=73.8081&category=pothole')).data.authority._id, 'ward-01');
     await page.getByLabel('Problem type for this test').selectOption('water');
     await page.getByRole('button', { name: 'Check Ward' }).click();
     await page.getByText('A super admin checks this report', { exact: true }).waitFor();
     await page.getByText('The Water and general teams do not cover this spot.', { exact: true }).waitFor();
-    await page.getByLabel('Test latitude', { exact: true }).fill('18.523');
-    await page.getByLabel('Test longitude', { exact: true }).fill('73.856');
+    await page.getByLabel('Latitude', { exact: true }).fill('18.523');
+    await page.getByLabel('Longitude', { exact: true }).fill('73.856');
     await page.getByLabel('Problem type for this test').selectOption('streetlight');
     await page.getByRole('button', { name: 'Check Ward' }).click();
     await page.getByRole('link', { name: 'Assign officers', exact: true }).waitFor();
@@ -450,7 +608,7 @@ test('live homepage and GIS show actual totals or unavailable states, with citiz
     let publicStatsAvailable = true;
     let locationMode = 'error';
     const oldReport = {
-      _id: 'old-report', description: 'Older pothole near the culvert', address: 'Palghar',
+      _id: 'old-report', description: 'Older pothole near the culvert', address: 'Ward 04',
       category: 'pothole', status: 'submitted', createdAt: '2025-01-01T00:00:00Z',
     };
     let analytics = {
@@ -480,8 +638,11 @@ test('live homepage and GIS show actual totals or unavailable states, with citiz
           ? route.fulfill({ json: { reportCount: 27, resolvedCount: 5, wardCount: 3 } })
           : route.fulfill({ status: 503, json: { message: 'Totals unavailable' } });
       }
+      if (url.pathname === '/api/public/wards') {
+        return route.fulfill({ status: 404, json: { success: false, message: 'Route not found' } });
+      }
       if (url.pathname === '/api/reports/feed') {
-        return route.fulfill({ json: { reports: url.searchParams.get('q') === 'Palghar pothole' ? [oldReport] : [] } });
+        return route.fulfill({ json: { reports: url.searchParams.get('q') === 'Ward 04 pothole' ? [oldReport] : [] } });
       }
       if (url.pathname === '/api/reports') {
         return route.fulfill({ json: { reports: [], totalCount: 0, totalPages: 1 } });
@@ -489,8 +650,8 @@ test('live homepage and GIS show actual totals or unavailable states, with citiz
       if (url.pathname === '/api/reports/search/locations') {
         if (locationMode === 'error') return route.fulfill({ status: 503, json: { success: false } });
         const results = locationMode === 'empty' ? [] : [
-          { id: '1', label: 'Palghar railway station, Maharashtra', lat: 19.696, lng: 72.765 },
-          { id: '2', label: 'Palghar district, Maharashtra', lat: 19.711, lng: 72.771 },
+          { id: '1', label: 'Railway station, Ward 04', lat: 19.696, lng: 72.765 },
+          { id: '2', label: 'Ward 04 community centre', lat: 19.711, lng: 72.771 },
         ];
         return route.fulfill({ json: { results } });
       }
@@ -517,6 +678,14 @@ test('live homepage and GIS show actual totals or unavailable states, with citiz
     await page.reload();
     await publicTotals.getByText('Report totals are temporarily unavailable.').waitFor();
     assert.equal(await publicTotals.locator('dd').count(), 0);
+    await page.goto(base + '/signup');
+    const addResidence = page.getByRole('checkbox', { name: 'Add my permanent address (optional)' });
+    const createAccount = page.getByRole('button', { name: 'Create Citizen Account' });
+    await addResidence.check();
+    await page.getByText(/Address saving is temporarily unavailable/).waitFor();
+    assert.equal(await createAccount.isEnabled(), false);
+    await addResidence.uncheck();
+    assert.equal(await createAccount.isEnabled(), true);
     await page.goto(base + '/support');
     await page.getByRole('heading', { name: 'Support & FAQ' }).waitFor();
     assert.equal(await page.locator('a[href^="mailto:"]').count(), 0);
@@ -537,14 +706,14 @@ test('live homepage and GIS show actual totals or unavailable states, with citiz
     assert.equal(await page.evaluate(() => localStorage.getItem('token')), null);
     await page.setViewportSize({ width: 390, height: 844 });
     const issueSearch = page.getByRole('searchbox', { name: 'Search issues or places' });
-    await issueSearch.fill('Palghar pothole');
+    await issueSearch.fill('Ward 04 pothole');
     await issueSearch.press('Enter');
     await page.getByText(oldReport.description, { exact: true }).waitFor();
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
 
     await page.goto(base + '/app/report');
     const place = page.getByRole('searchbox', { name: 'Search for a report location' });
-    await place.fill('Palghar');
+    await place.fill('Ward 04');
     await page.getByRole('button', { name: 'Find', exact: true }).click();
     await page.getByText('Location search is temporarily unavailable.', { exact: false }).waitFor();
     locationMode = 'empty';
@@ -552,8 +721,8 @@ test('live homepage and GIS show actual totals or unavailable states, with citiz
     await page.getByText('No places found.', { exact: false }).waitFor();
     locationMode = 'results';
     await place.press('Enter');
-    await page.getByRole('button', { name: 'Palghar district, Maharashtra', exact: true }).click();
-    assert.equal(await page.getByLabel('Address or nearby landmark').inputValue(), 'Palghar district, Maharashtra');
+    await page.getByRole('button', { name: 'Ward 04 community centre', exact: true }).click();
+    assert.equal(await page.getByLabel('Address or nearby landmark').inputValue(), 'Ward 04 community centre');
     await page.getByRole('combobox', { name: 'Language' }).selectOption('mr');
     await page.getByRole('heading', { name: 'समस्या नोंदवा', exact: true }).waitFor();
     await page.goto(base + '/app/rewards');

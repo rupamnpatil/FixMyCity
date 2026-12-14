@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { NavLink, Outlet, useNavigate } from 'react-router-dom';
+import React, { useEffect, useRef, useState } from 'react';
+import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { motion, useReducedMotion } from 'framer-motion';
 import { LayoutDashboard, Megaphone, Trophy, BarChart3, LogOut, ShieldCheck, Clock, Menu, X, Waypoints } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
@@ -20,13 +20,25 @@ export default function AdminLayout() {
   const { user, logout } = useAuth();
   const { t, lang, locale, setLanguage, languages } = useLanguage();
   const navigate = useNavigate();
+  const { pathname } = useLocation();
   const reduced = useReducedMotion();
   const [time, setTime] = useState('');
   const [connected, setConnected] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const menuToggle = useRef(null);
+  const main = useRef(null);
   const isWardOfficer = Boolean(user?.authorityId);
   const scope = isWardOfficer ? user.authorityId?.name || t('staff.ward') : t('staff.citywide');
   const visibleNav = NAV.filter((item) => !item.superOnly || (user?.role === 'admin' && !isWardOfficer));
+
+  useEffect(() => setMenuOpen(false), [pathname]);
+
+  const closeMobileMenu = (event) => {
+    if (event.key !== 'Escape' || !menuOpen) return;
+    event.stopPropagation();
+    setMenuOpen(false);
+    menuToggle.current?.focus();
+  };
 
   useSocket(null, null, null, null, null, setConnected);
   useEffect(() => {
@@ -38,7 +50,11 @@ export default function AdminLayout() {
   }, [locale]);
 
   const links = (placement) => visibleNav.map(({ to, label, icon: Icon, end }) => (
-    <NavLink key={to} to={to} end={end} onClick={() => setMenuOpen(false)}
+    <NavLink key={to} to={to} end={end} onClick={(event) => {
+      if (placement !== 'mobile' || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      setMenuOpen(false);
+      main.current?.focus();
+    }}
       className="civic-nav-item flex min-h-11 shrink-0 items-center gap-2.5 rounded-xl px-3 text-sm font-semibold">
       {({ isActive }) => <>
         {isActive && <motion.span className="civic-nav-highlight" aria-hidden="true" layoutId={reduced ? undefined : `staff-nav-${placement}`} transition={{ duration: .18 }} />}
@@ -50,6 +66,7 @@ export default function AdminLayout() {
 
   return (
     <div className="atlas-workspace atlas-command civic-workspace h-dvh overflow-hidden">
+      <a href="#staff-content" className="atlas-skip-link">{t('access.skip')}</a>
       <aside className="atlas-command-rail min-h-0 flex-col gap-6 px-3 py-4">
         <NavLink to="/admin" className="civic-brand px-1">
           <span className="atlas-brand-mark"><Waypoints size={19} aria-hidden="true" /></span>
@@ -66,7 +83,8 @@ export default function AdminLayout() {
       </aside>
       <header className="atlas-command-header civic-toolbar relative z-40 flex min-h-16 shrink-0 items-center justify-between gap-2 px-3 sm:px-5">
         <div className="flex min-w-0 items-center gap-2 sm:gap-3">
-          <button type="button" aria-label={t('staff.toggle')} aria-expanded={menuOpen} aria-controls="staff-mobile-nav" onClick={() => setMenuOpen((open) => !open)}
+          <button ref={menuToggle} type="button" aria-label={t('staff.toggle')} aria-expanded={menuOpen} aria-controls="staff-mobile-nav"
+            onClick={() => setMenuOpen((open) => !open)} onKeyDown={closeMobileMenu}
             className="civic-icon-button civic-staff-menu-toggle md:hidden">
             {menuOpen ? <X size={18} /> : <Menu size={18} />}
           </button>
@@ -90,12 +108,23 @@ export default function AdminLayout() {
             onClick={() => { logout(); navigate('/login/staff'); }}><LogOut size={17} /></button>
         </div>
       </header>
-      <nav id="staff-mobile-nav" aria-label={t('staff.navigation')} hidden={!menuOpen}
+      <nav id="staff-mobile-nav" aria-label={t('staff.navigation')} hidden={!menuOpen} onKeyDown={closeMobileMenu}
         className="atlas-command-mobile max-h-[38dvh] shrink-0 overflow-y-auto border-b border-[#dce4f2] bg-white p-2 md:hidden">
         <p className="px-3 py-1 text-sm text-slate-600">{scope}</p>
         {links('mobile')}
       </nav>
-      <main className="atlas-command-main min-h-0 overflow-hidden"><Outlet /></main>
+      <main id="staff-content" ref={main} tabIndex={-1} className="atlas-command-main flex min-h-0 flex-col overflow-hidden">
+        {pathname.startsWith('/admin/super/') && !isWardOfficer && (
+          <nav className="atlas-setup-nav" aria-label={t('nav.superAdmin')}>
+            {[
+              ['/admin/super', t('nav.superAdmin')],
+              ['/admin/super/authorities', t('staff.teams')],
+              ['/admin/super/users', t('staff.people')],
+            ].map(([to, label]) => <NavLink key={to} to={to} end>{label}</NavLink>)}
+          </nav>
+        )}
+        <div className="min-h-0 flex-1"><Outlet /></div>
+      </main>
     </div>
   );
 }

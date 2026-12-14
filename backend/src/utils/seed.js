@@ -48,12 +48,12 @@ const seed = async () => {
     Announcement.deleteMany({}),
   ]);
 
-  // Non-overlapping wards partitioned cleanly across Palghar & Mumbai districts
+  // Sample ward boundaries for local development
   const zoneDefinitions = [
     {
-      name: 'Palghar Ward A (West Coast & Roads)',
+      name: 'Ward 01',
       department: 'Roads',
-      email: 'roads-palghar@civic.gov.in',
+      email: 'roads-01@fixmycity.example',
       phone: '9800000001',
       boundary: {
         type: 'Polygon',
@@ -61,9 +61,9 @@ const seed = async () => {
       },
     },
     {
-      name: 'Palghar Ward B (Central Water & Drainage)',
+      name: 'Ward 02',
       department: 'Water',
-      email: 'water-palghar@civic.gov.in',
+      email: 'water-02@fixmycity.example',
       phone: '9800000002',
       boundary: {
         type: 'Polygon',
@@ -71,9 +71,9 @@ const seed = async () => {
       },
     },
     {
-      name: 'Boisar-Palghar North Sanitation Ward',
+      name: 'Ward 03',
       department: 'Sanitation',
-      email: 'sanitation-palghar@civic.gov.in',
+      email: 'sanitation-03@fixmycity.example',
       phone: '9800000003',
       boundary: {
         type: 'Polygon',
@@ -81,9 +81,9 @@ const seed = async () => {
       },
     },
     {
-      name: 'Mumbai North Electrical & Signals',
+      name: 'Ward 04',
       department: 'Electrical',
-      email: 'electrical-mumbai@civic.gov.in',
+      email: 'electrical-04@fixmycity.example',
       phone: '9800000004',
       boundary: {
         type: 'Polygon',
@@ -91,9 +91,9 @@ const seed = async () => {
       },
     },
     {
-      name: 'Mumbai South Public Works',
+      name: 'Ward 05',
       department: 'Roads',
-      email: 'roads-mumbai@civic.gov.in',
+      email: 'roads-05@fixmycity.example',
       phone: '9800000005',
       boundary: {
         type: 'Polygon',
@@ -134,7 +134,7 @@ const seed = async () => {
   }
 
   const citizen1 = await User.create({
-    name: 'Aarav Sharma',
+    name: 'Demo Citizen 01',
     email: 'citizen@civic.com',
     phone: '9111111111',
     password: citizenPassword,
@@ -145,7 +145,7 @@ const seed = async () => {
   });
 
   const citizen2 = await User.create({
-    name: 'Priya Nair',
+    name: 'Demo Citizen 02',
     email: 'priya@civic.com',
     phone: '9222222222',
     password: citizenPassword,
@@ -158,11 +158,11 @@ const seed = async () => {
   await Report.insertMany([
     {
       category: 'pothole',
-      description: 'Deep pothole near Station Road junction causing two-wheeler skids near the bus depot.',
+      description: 'Deep pothole near the junction causing two-wheeler skids near the bus depot.',
       priority: 'high',
       status: 'in_progress',
       location: { type: 'Point', coordinates: [72.74, 19.70] },
-      address: 'Station Road, Palghar West',
+      address: 'Bus depot, Ward 01',
       photoUrl: 'https://placehold.co/800x600/e2e8f0/1e293b?text=Sample+Road+Report',
       reporterId: citizen1._id,
       authorityId: authorities[0]._id,
@@ -177,11 +177,11 @@ const seed = async () => {
     },
     {
       category: 'water',
-      description: 'Broken main water pipeline leaking continuously near Central Chowk.',
+      description: 'Broken main water pipeline leaking continuously near the public square.',
       priority: 'high',
       status: 'assigned',
       location: { type: 'Point', coordinates: [72.79, 19.69] },
-      address: 'Central Chowk, Palghar East',
+      address: 'Public square, Ward 02',
       photoUrl: 'https://placehold.co/800x600/e2e8f0/1e293b?text=Sample+Water+Leak',
       reporterId: citizen2._id,
       authorityId: authorities[1]._id,
@@ -195,11 +195,11 @@ const seed = async () => {
     },
     {
       category: 'streetlight',
-      description: 'Three LED poles dark along Andheri Bridge pedestrian crossing for 4 nights.',
+      description: 'Three LED poles dark along the pedestrian crossing for 4 nights.',
       priority: 'medium',
       status: 'resolved',
       location: { type: 'Point', coordinates: [72.85, 19.19] },
-      address: 'Andheri Link Road, Mumbai North',
+      address: 'Pedestrian crossing, Ward 04',
       photoUrl: 'https://placehold.co/800x600/e2e8f0/1e293b?text=Sample+Streetlight',
       resolvedPhotoUrl: 'https://placehold.co/800x600/dcfce7/166534?text=Resolved+Proof',
       reporterId: citizen1._id,
@@ -216,7 +216,7 @@ const seed = async () => {
 
   await Announcement.create({
     title: 'Pre-Monsoon Drain Desilting Schedule',
-    body: 'Ward Sanitation and Water teams will inspect and clear major stormwater drains across Palghar and Mumbai wards this week. Citizens can continue flagging blocked culverts via the app.',
+    body: 'Ward Sanitation and Water teams will inspect and clear major stormwater drains across the sample wards this week. Citizens can continue flagging blocked culverts via the app.',
     priority: 'normal',
     createdBy: adminUser._id,
     active: true,

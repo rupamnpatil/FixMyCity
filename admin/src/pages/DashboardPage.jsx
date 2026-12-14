@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState, useMemo, useRef } from 'react';
+import React, { useCallback, useEffect, useState, useMemo, useRef, useSyncExternalStore } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { motion, useReducedMotion } from 'framer-motion';
 import {
@@ -25,6 +25,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Compass,
+  Layers3,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
@@ -47,18 +48,44 @@ import {
 } from '../utils/categories';
 
 const PAGE_SIZE = 50;
+const SPLIT_MAP_QUERY = '(min-width: 1024px)';
+
+function subscribeToSplitMap(listener) {
+  const media = window.matchMedia(SPLIT_MAP_QUERY);
+  media.addEventListener('change', listener);
+  return () => media.removeEventListener('change', listener);
+}
+
+function canShowSplitMap() {
+  return window.matchMedia(SPLIT_MAP_QUERY).matches;
+}
+
+function keepDialogFocus(event) {
+  if (event.key !== 'Tab') return;
+  const controls = [...event.currentTarget.querySelectorAll('button:not(:disabled), a[href], select:not(:disabled), input:not(:disabled), textarea:not(:disabled), summary, [tabindex="0"]')]
+    .filter((control) => control.tabIndex >= 0 && control.getClientRects().length > 0);
+  const first = controls[0];
+  const last = controls.at(-1);
+  if (event.shiftKey ? document.activeElement === first : document.activeElement === last) {
+    event.preventDefault();
+    (event.shiftKey ? last : first)?.focus();
+  }
+}
 
 export default function DashboardPage() {
   const { user } = useAuth();
-  const { t, locale, getCategoryLabel, getStatusLabel } = useLanguage();
+  const { t, locale, getCategoryLabel, getStatusLabel, getDepartmentLabel } = useLanguage();
   const { showToast, confirm } = useToast();
   const [searchParams, setSearchParams] = useSearchParams();
   const ticketParam = searchParams.get('ticket');
   const isWardOfficer = Boolean(user?.authorityId);
+  const needsAttention = !isWardOfficer && searchParams.get('attention') === 'true';
   const reduced = useReducedMotion();
+  const showSplitMap = useSyncExternalStore(subscribeToSplitMap, canShowSplitMap);
 
   const [reports, setReports] = useState([]);
   const [authorities, setAuthorities] = useState([]);
+  const [departments, setDepartments] = useState([]);
   const [selected, setSelected] = useState(null);
   const [viewMode, setViewMode] = useState('split'); // 'split' | 'table' | 'map'
 
@@ -72,12 +99,13 @@ export default function DashboardPage() {
   const [filterStatus, setFilterStatus] = useState('');
   const [filterCategory, setFilterCategory] = useState('');
   const [filterAuthority, setFilterAuthority] = useState('');
+  const [filterDepartment, setFilterDepartment] = useState('');
   const [filterFlagged, setFilterFlagged] = useState(false);
   const [filterOverdue, setFilterOverdue] = useState(false);
   const [search, setSearch] = useState('');
   const [settledSearch, setSettledSearch] = useState('');
   const [sortBy, setSortBy] = useState('newest');
-  const queueKey = JSON.stringify([page, filterStatus, filterCategory, filterAuthority, filterFlagged, filterOverdue, settledSearch.trim(), sortBy]);
+  const queueKey = JSON.stringify([page, filterStatus, filterCategory, filterAuthority, filterDepartment, filterFlagged, filterOverdue, needsAttention, settledSearch.trim(), sortBy]);
 
   // States
   const [loading, setLoading] = useState(true);
@@ -106,6 +134,24 @@ export default function DashboardPage() {
   const contextRequest = useRef(null);
   const realtimeReload = useRef(null);
   const currentQueueKey = useRef(queueKey);
+  const filtersControl = useRef(null);
+  const detailClose = useRef(null);
+  const photoClose = useRef(null);
+  const drawerOpen = Boolean(selected);
+
+  useEffect(() => {
+    if (!drawerOpen) return;
+    const previous = document.activeElement;
+    detailClose.current?.focus();
+    return () => { if (previous?.isConnected) previous.focus(); };
+  }, [drawerOpen]);
+
+  useEffect(() => {
+    if (!previewPhoto) return;
+    const previous = document.activeElement;
+    photoClose.current?.focus();
+    return () => { if (previous?.isConnected) previous.focus(); };
+  }, [previewPhoto]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -124,7 +170,9 @@ export default function DashboardPage() {
     contextRequest.current = controller;
     const options = { signal: controller.signal };
     client.get('/authorities', options).then(({ data }) => {
-      if (!controller.signal.aborted && Array.isArray(data?.authorities)) setAuthorities(data.authorities);
+      if (controller.signal.aborted) return;
+      if (Array.isArray(data?.authorities)) setAuthorities(data.authorities);
+      if (Array.isArray(data?.departments)) setDepartments(data.departments);
     }).catch(() => {});
     client.get('/reports/analytics', options).then(({ data }) => {
       if (!controller.signal.aborted) setSummaryCounts(data?.analytics ?? null);
@@ -151,8 +199,10 @@ export default function DashboardPage() {
       if (filterStatus) params.status = filterStatus;
       if (filterCategory) params.category = filterCategory;
       if (!isWardOfficer && filterAuthority) params.authorityId = filterAuthority;
+      if (!isWardOfficer && filterDepartment) params.department = filterDepartment;
       if (filterFlagged) params.flagged = 'true';
       if (filterOverdue) params.overdue = 'true';
+      if (needsAttention) params.attention = 'true';
       if (settledSearch.trim()) params.q = settledSearch.trim();
       params.sort = sortBy;
 
@@ -160,6 +210,7 @@ export default function DashboardPage() {
       if (controller.signal.aborted || seq !== fetchSeqRef.current) return;
 
       const nextReports = reportsRes.data?.reports;
+      if (needsAttention && reportsRes.data?.attention !== true) throw new Error(t('staff.attentionUnavailable'));
       if (!Array.isArray(nextReports)) throw new Error('Missing report queue');
       const visibleIds = new Set(nextReports.map((report) => report._id));
       setReports(nextReports);
@@ -173,7 +224,7 @@ export default function DashboardPage() {
     } catch (err) {
       if (!controller.signal.aborted && seq === fetchSeqRef.current) {
         setMatchingCount(null);
-        setLoadError(err.response?.data?.message || 'Unable to load the report queue.');
+        setLoadError(needsAttention ? t('staff.attentionUnavailable') : err.response?.data?.message || 'Unable to load the report queue.');
       }
     } finally {
       if (!controller.signal.aborted && seq === fetchSeqRef.current) {
@@ -213,11 +264,12 @@ export default function DashboardPage() {
 
   const selectTicket = (ticket) => {
     setSelected(ticket);
-    if (ticket?._id) {
-      setSearchParams({ ticket: ticket._id }, { replace: true });
-    } else {
-      setSearchParams({}, { replace: true });
-    }
+    setSearchParams((previous) => {
+      const params = new URLSearchParams(previous);
+      if (ticket?._id) params.set('ticket', ticket._id);
+      else params.delete('ticket');
+      return params;
+    }, { replace: true });
   };
 
   const refreshFromEvent = () => {
@@ -254,36 +306,6 @@ export default function DashboardPage() {
   const selectionMatchesQueue = loadedQueueKey === queueKey && search.trim() === settledSearch.trim() && !loadError;
   const canChangeSelection = selectionMatchesQueue && !bulkUpdating;
   const allTicketsSelected = filtered.length > 0 && filtered.every((report) => selectedIds.includes(report._id));
-
-  useEffect(() => {
-    const onKeyDown = (e) => {
-      const tag = e.target?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-
-      if (e.key === 'Escape') {
-        if (previewPhoto) setPreviewPhoto(null);
-        else if (selected) selectTicket(null);
-        return;
-      }
-
-      if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && filtered.length > 0) {
-        e.preventDefault();
-        const idx = selected ? filtered.findIndex((r) => r._id === selected._id) : -1;
-        const nextIdx =
-          e.key === 'ArrowDown'
-            ? idx < filtered.length - 1
-              ? idx + 1
-              : 0
-            : idx > 0
-            ? idx - 1
-            : filtered.length - 1;
-        selectTicket(filtered[nextIdx]);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filtered, selected, previewPhoto]);
 
   const statusCounts = summaryCounts?.byStatus;
   const stats = {
@@ -507,9 +529,19 @@ export default function DashboardPage() {
     setSettledSearch('');
   };
 
+  const setAttention = (enabled) => {
+    if (needsAttention === enabled) return;
+    const next = new URLSearchParams(searchParams);
+    if (enabled) next.set('attention', 'true');
+    else next.delete('attention');
+    setSearchParams(next, { replace: true });
+    setPage(1);
+  };
+
   const activeFilters = [
     filterStatus && { key: 'status', label: getStatusLabel(filterStatus), clear: () => setFilterStatus('') },
     filterCategory && { key: 'category', label: getCategoryLabel(filterCategory), clear: () => setFilterCategory('') },
+    !isWardOfficer && filterDepartment && { key: 'department', label: getDepartmentLabel(filterDepartment), clear: () => setFilterDepartment('') },
     !isWardOfficer && filterAuthority && {
       key: 'ward',
       label: filterAuthority === 'unassigned' ? 'Unassigned Only' : authorities.find((ward) => ward._id === filterAuthority)?.name || 'Selected ward',
@@ -517,6 +549,7 @@ export default function DashboardPage() {
     },
     filterFlagged && { key: 'flagged', label: 'Flagged', clear: () => setFilterFlagged(false) },
     filterOverdue && { key: 'overdue', label: 'Overdue', clear: () => setFilterOverdue(false) },
+    needsAttention && { key: 'attention', label: t('staff.needsAttention'), clear: () => setAttention(false) },
     search.trim() && { key: 'search', label: search.trim(), clear: clearSearch },
   ].filter(Boolean);
 
@@ -524,8 +557,10 @@ export default function DashboardPage() {
     setFilterStatus('');
     setFilterCategory('');
     setFilterAuthority('');
+    setFilterDepartment('');
     setFilterFlagged(false);
     setFilterOverdue(false);
+    setAttention(false);
     clearSearch();
     setPage(1);
   };
@@ -544,24 +579,32 @@ export default function DashboardPage() {
   const selHasCoords = Array.isArray(selCoords) && selCoords.length === 2;
   const selLng = selHasCoords ? selCoords[0] : null;
   const selLat = selHasCoords ? selCoords[1] : null;
+  const ownTeam = authorities.find(({ _id }) => _id === user?.authorityId?._id) || user?.authorityId;
+  const ownWard = ownTeam?.wardName || ownTeam?.name;
+  const departmentName = ownTeam?.department && getDepartmentLabel(ownTeam.department);
+  const scope = isWardOfficer ? [ownWard || t('staff.ward'), departmentName].filter(Boolean).join(' · ') : t('staff.citywide');
+  const matchLabel = matchingCount === null ? '' : t(matchingCount === 1 ? 'staff.matchOne' : 'staff.matchMany', { count: matchingCount.toLocaleString(locale) });
 
   return (
-    <div className="civic-queue flex h-full flex-col bg-[#f2f5fb]">
-      <div className="atlas-desk-heading flex shrink-0 items-center justify-between gap-3 px-3 pt-3 sm:px-5 sm:pt-4">
-        <h1 className="civic-page-heading">{t('nav.operations')}</h1>
-        {!loading && summaryCounts === null && <span role="status" className="text-xs text-slate-600">{t('staff.totalsError')}</span>}
+    <div className="civic-queue atlas-operations flex h-full flex-col">
+      <div className="atlas-desk-heading flex shrink-0 flex-wrap items-center justify-between gap-x-5 gap-y-2">
+        <div>
+          <h1 className="civic-page-heading">{t('nav.operations')}</h1>
+          {!loading && summaryCounts === null && <p role="status" className="mt-1 text-sm text-emerald-50">{t('staff.totalsError')}</p>}
+        </div>
+        <span className="atlas-desk-scope"><Layers3 size={16} aria-hidden="true" /> <span className="min-w-0">{scope}</span></span>
       </div>
-      {/* Compact Command Metric Filter Ribbon */}
-      <div className="atlas-desk-band flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#dce4f2] px-3 py-2 sm:gap-3 sm:px-5">
-        <div role="group" aria-label="Report status filters" className="flex max-w-full items-center gap-1.5 overflow-x-auto p-0.5">
+      <div className="atlas-desk-band shrink-0 border-b">
+        <div role="group" aria-label={t('staff.statusFilters')} className="atlas-status-grid">
           <FilterChip
-            active={!filterStatus && !filterFlagged && !filterOverdue}
+            active={!filterStatus && !filterFlagged && !filterOverdue && !needsAttention}
             label={t('staff.allTickets')}
             count={stats.total}
             onClick={() => {
               setFilterStatus('');
               setFilterFlagged(false);
               setFilterOverdue(false);
+              setAttention(false);
               setPage(1);
             }}
           />
@@ -571,6 +614,7 @@ export default function DashboardPage() {
             count={stats.submitted}
             onClick={() => {
               setFilterFlagged(false);
+              setFilterOverdue(false);
               setFilterStatus(filterStatus === 'submitted' ? '' : 'submitted');
               setPage(1);
             }}
@@ -581,6 +625,7 @@ export default function DashboardPage() {
             count={stats.assigned}
             onClick={() => {
               setFilterFlagged(false);
+              setFilterOverdue(false);
               setFilterStatus(filterStatus === 'assigned' ? '' : 'assigned');
               setPage(1);
             }}
@@ -591,6 +636,7 @@ export default function DashboardPage() {
             count={stats.progress}
             onClick={() => {
               setFilterFlagged(false);
+              setFilterOverdue(false);
               setFilterStatus(filterStatus === 'in_progress' ? '' : 'in_progress');
               setPage(1);
             }}
@@ -606,7 +652,14 @@ export default function DashboardPage() {
               setPage(1);
             }}
           />
-          <div className="h-4 w-px bg-slate-200 mx-0.5 hidden sm:block" />
+        </div>
+        <div className="atlas-desk-controls">
+        <div className="flex flex-wrap gap-1">
+          {!isWardOfficer && <button type="button" aria-pressed={needsAttention}
+            className="atlas-attention-toggle inline-flex min-h-10 items-center gap-1.5 rounded-lg px-2.5 text-xs font-bold"
+            onClick={() => { resetAllFilters(); if (!needsAttention) setAttention(true); }}>
+            <AlertTriangle size={14} aria-hidden="true" /> {t('staff.needsAttention')}
+          </button>}
           <button
             type="button"
             aria-pressed={filterFlagged}
@@ -636,10 +689,10 @@ export default function DashboardPage() {
             onClick={() => {
               setFilterOverdue((v) => {
                 const next = !v;
-                if (next && filterStatus === 'resolved') {
+                if (next) {
                   setFilterStatus('');
+                  setFilterFlagged(false);
                 }
-                if (next) setFilterFlagged(false);
                 return next;
               });
               setPage(1);
@@ -654,9 +707,7 @@ export default function DashboardPage() {
             <span>{t('staff.overdue', { count: stats.overdue })}</span>
           </button>
         </div>
-
-        {/* Workspace View Switcher */}
-        <div role="group" aria-label="Operations views" className="atlas-segmented">
+        <div role="group" aria-label={t('staff.operationViews')} className="atlas-segmented atlas-desk-views">
           <button
             type="button"
             onClick={() => setViewMode('split')}
@@ -664,7 +715,8 @@ export default function DashboardPage() {
             className="inline-flex items-center gap-1.5"
           >
             <Columns className="w-3.5 h-3.5" />
-            <span>{t('staff.listMap')}</span>
+            <span className="hidden lg:inline">{t('staff.listMap')}</span>
+            <span className="lg:hidden">{t('staff.listOnly')}</span>
           </button>
           <button
             type="button"
@@ -685,17 +737,19 @@ export default function DashboardPage() {
             <span>{t('staff.fullMap')}</span>
           </button>
         </div>
+        </div>
       </div>
 
-      {/* Search, Ward Filter & Utilities Bar */}
-      <div className="civic-queue-filters relative z-20 flex shrink-0 flex-wrap items-center gap-2 px-5 py-2">
+      {needsAttention && <p className="shrink-0 border-b border-amber-100 bg-amber-50 px-3 py-2 text-sm text-amber-950 sm:px-5">{t('staff.attentionHint')}</p>}
+      <div className="civic-queue-filters relative z-20 flex shrink-0 flex-wrap items-center gap-2">
         <div className="w-full min-w-0 lg:w-auto lg:min-w-[235px] lg:max-w-lg lg:flex-1">
           <SearchField label={t('staff.search')} placeholder={t('staff.searchHint')} value={search} onChange={setSearch}
             onSubmit={() => { setSettledSearch(search.trim()); setPage(1); }} />
         </div>
 
-        <details className="atlas-queue-options group relative max-w-full" onKeyDown={(event) => {
+        <details ref={filtersControl} className="atlas-queue-options group max-w-full" onKeyDown={(event) => {
           if (event.key === 'Escape' && event.currentTarget.open && event.target.tagName !== 'SELECT') {
+            event.stopPropagation();
             event.currentTarget.open = false;
             event.currentTarget.querySelector('summary')?.focus();
           }
@@ -704,7 +758,20 @@ export default function DashboardPage() {
             {t('staff.moreFilters')}
             <ChevronDown size={14} aria-hidden="true" className="group-open:rotate-180" />
           </summary>
-          <div className="atlas-queue-options-panel absolute z-30 mt-1 grid w-56 max-w-[calc(100vw-1.5rem)] gap-2 rounded-xl border border-slate-200 bg-white p-3 shadow-lg">
+          <div className="atlas-queue-options-panel mt-2 grid gap-2 rounded-xl border border-slate-200 bg-white p-3">
+            {!isWardOfficer && departments.length > 0 && <label className="atlas-filter-field">
+              <span>{t('staff.byDepartment')}</span>
+              <select aria-label={t('staff.byDepartment')} value={filterDepartment}
+                onChange={(event) => {
+                  const next = event.target.value;
+                  setFilterDepartment(next);
+                  if (next && filterAuthority && authorities.find(({ _id }) => _id === filterAuthority)?.department !== next) setFilterAuthority('');
+                  setPage(1);
+                }}>
+                <option value="">{t('staff.allDepartments')}</option>
+                {departments.map((department) => <option key={department} value={department}>{getDepartmentLabel(department)}</option>)}
+              </select>
+            </label>}
             <select aria-label={t('staff.byCategory')} value={filterCategory}
               onChange={(event) => { setFilterCategory(event.target.value); setPage(1); }}
               className="w-full rounded-lg border bg-white px-2 py-2 text-sm">
@@ -716,8 +783,9 @@ export default function DashboardPage() {
                 onChange={(event) => { setFilterAuthority(event.target.value); setPage(1); }}
                 className="w-full rounded-lg border bg-white px-2 py-2 text-sm">
                 <option value="">{t('staff.allWards')}</option>
-                <option value="unassigned">{t('staff.unassignedOnly')}</option>
-                {authorities.map(({ _id, name }) => <option key={_id} value={_id}>{name}</option>)}
+                {!filterDepartment && <option value="unassigned">{t('staff.unassignedOnly')}</option>}
+                {authorities.filter(({ department }) => !filterDepartment || department === filterDepartment)
+                  .map(({ _id, name, department, wardName }) => <option key={_id} value={_id}>{wardName || name} · {getDepartmentLabel(department)}</option>)}
               </select>
             )}
             <select aria-label={t('staff.sort')} value={sortBy}
@@ -728,6 +796,10 @@ export default function DashboardPage() {
               <option value="upvotes">{t('staff.votesSort')}</option>
               <option value="oldest">{t('staff.oldest')}</option>
             </select>
+            <button className="civic-button civic-button--secondary justify-self-start" type="button" onClick={() => {
+              filtersControl.current.open = false;
+              filtersControl.current.querySelector('summary')?.focus();
+            }}>{t('common.done')}</button>
           </div>
         </details>
 
@@ -735,15 +807,15 @@ export default function DashboardPage() {
         {search.trim() && !loadError && <p role="status" className="w-full text-sm text-slate-600 lg:w-auto">
           {loading || search.trim() !== settledSearch || loadedQueueKey !== queueKey
             ? t('staff.searching')
-            : matchingCount === null ? '' : t(matchingCount === 1 ? 'staff.matchOne' : 'staff.matchMany', { count: matchingCount.toLocaleString(locale) })}
+            : matchLabel}
         </p>}
-        <div className="ml-auto flex items-center gap-2">
-          <div className="inline-flex items-center gap-1 bg-white border border-slate-200 rounded-lg px-1.5 py-1 text-[11px] font-bold text-slate-600 tabular-nums">
+        <div className="atlas-queue-actions ml-auto flex min-w-0 flex-wrap items-center gap-2">
+          <div className="atlas-pagination inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-1.5 py-1 text-[11px] font-bold text-slate-600 tabular-nums">
             <button
               type="button"
               disabled={page <= 1}
               onClick={() => setPage((p) => Math.max(1, p - 1))}
-              className="p-0.5 hover:text-[#0B1F3A] disabled:opacity-35 cursor-pointer"
+              className="atlas-page-action hover:text-[#0B1F3A] disabled:opacity-35 cursor-pointer"
               title={t('staff.previous')}
             >
               <ChevronLeft className="w-3.5 h-3.5" />
@@ -755,7 +827,7 @@ export default function DashboardPage() {
               type="button"
               disabled={page >= totalPages}
               onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-              className="p-0.5 hover:text-[#0B1F3A] disabled:opacity-35 cursor-pointer"
+              className="atlas-page-action hover:text-[#0B1F3A] disabled:opacity-35 cursor-pointer"
               title={t('staff.next')}
             >
               <ChevronRight className="w-3.5 h-3.5" />
@@ -763,18 +835,25 @@ export default function DashboardPage() {
           </div>
 
           <button
+            type="button"
             onClick={() => fetchReports(true, page)}
             title={t('staff.sync')}
-            className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 cursor-pointer"
+            aria-label={t('staff.sync')}
+            disabled={refreshing}
+            className="civic-button civic-button--secondary !px-2"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
           </button>
           <button
+            type="button"
             onClick={exportCsv}
-            className="inline-flex items-center gap-1.5 bg-[#0F766E] hover:bg-[#0D655E] text-white text-xs font-bold px-3 py-1.5 rounded-lg transition cursor-pointer"
+            disabled={!selectionMatchesQueue || filtered.length === 0}
+            className="civic-button civic-button--secondary atlas-export-button"
+            aria-label={t('staff.export')}
+            title={t('staff.export')}
           >
             <Download className="w-3.5 h-3.5" />
-            <span>{t('staff.export')}</span>
+            <span className="hidden sm:inline">{t('staff.export')}</span>
           </button>
         </div>
       </div>
@@ -838,16 +917,17 @@ export default function DashboardPage() {
       <div className="civic-queue-work flex-1 flex min-h-0 relative overflow-hidden">
         {viewMode === 'split' && (
           <>
-            <aside aria-label="Report queue" className="atlas-ops-pane atlas-ops-list w-full overflow-y-auto p-3 shrink-0">
-              <h2 className="mb-3 px-0.5 text-sm font-bold">{t('staff.queue')}</h2>
+            <aside aria-label={t('staff.queue')} className="atlas-ops-pane atlas-ops-list w-full overflow-y-auto p-3 shrink-0">
+              <div className="atlas-ops-list-heading">
+                <h2 className="text-sm font-bold">{t('staff.queue')}</h2>
+                {!loading && selectionMatchesQueue && !search.trim() && matchLabel && <span className="atlas-muted text-xs tabular-nums">{matchLabel}</span>}
+              </div>
               {loading ? (
                 <SkeletonList count={6} heightClass="h-24" />
               ) : filtered.length === 0 ? (
-                <div className="text-center py-16 px-4">
+                <div className="atlas-ops-empty">
                   <p className="text-sm font-bold text-slate-700">{t('staff.empty')}</p>
-                  <p className="text-xs text-slate-500 mt-1">
-                    Adjust your filters or navigate pages to view archived tickets.
-                  </p>
+                  {activeFilters.length > 0 && <button type="button" onClick={resetAllFilters} className="text-sm font-semibold text-emerald-800 underline">{t('staff.clearQueueFilters')}</button>}
                 </div>
               ) : (
                 filtered.map((r) => (
@@ -862,26 +942,26 @@ export default function DashboardPage() {
             </aside>
 
             {/* Expansive GIS Map */}
-            <main className="atlas-ops-pane hidden lg:block flex-1 relative min-w-0 overflow-hidden">
+            {showSplitMap && <section aria-label={t('staff.fullMap')} className="atlas-ops-pane flex-1 relative min-w-0 overflow-hidden">
               <ReportMap
                 reports={filtered}
                 authorities={authorities}
                 selected={selected}
                 onSelect={(r) => selectTicket(r)}
               />
-            </main>
+            </section>}
           </>
         )}
 
         {viewMode === 'map' && (
-          <main className="atlas-ops-pane flex-1 relative overflow-hidden">
+          <section aria-label={t('staff.fullMap')} className="atlas-ops-pane flex-1 relative overflow-hidden">
             <ReportMap
               reports={filtered}
               authorities={authorities}
               selected={selected}
               onSelect={(r) => selectTicket(r)}
             />
-          </main>
+          </section>
         )}
 
         {viewMode === 'table' && (
@@ -1064,6 +1144,10 @@ export default function DashboardPage() {
             />
             <motion.aside role="dialog" aria-modal="true" aria-label={t('staff.details')} initial={reduced ? false : { x: 80, opacity: 0 }}
               animate={{ x: 0, opacity: 1 }} transition={{ duration: reduced ? 0 : 0.19 }}
+              onKeyDown={(event) => {
+                if (event.key === 'Escape' && event.target.tagName !== 'SELECT') { event.stopPropagation(); selectTicket(null); }
+                else keepDialogFocus(event);
+              }}
               className="ticket-dossier fixed top-0 right-0 bottom-0 w-full max-w-[480px] bg-white border-l border-slate-200 flex flex-col z-[1200] shadow-2xl">
               <div className="p-4 bg-[#0B1F3A] text-white flex justify-between items-start gap-3 shrink-0 border-b-2 border-amber-400">
                 <div className="min-w-0">
@@ -1096,9 +1180,12 @@ export default function DashboardPage() {
                   </div>
                 </div>
                 <button
+                  ref={detailClose}
+                  type="button"
                   onClick={() => selectTicket(null)}
-                  className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 hover:text-white transition cursor-pointer shrink-0 print:hidden"
+                  className="grid size-11 place-items-center rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 hover:text-white transition cursor-pointer shrink-0 print:hidden"
                   title={t('staff.closeReport')}
+                  aria-label={t('staff.closeReport')}
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -1416,7 +1503,14 @@ export default function DashboardPage() {
       {/* Photo Lightbox Modal */}
       {previewPhoto && (
         <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={t('staff.photoPreview')}
           onClick={() => setPreviewPhoto(null)}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') { event.stopPropagation(); setPreviewPhoto(null); }
+            else keepDialogFocus(event);
+          }}
           className="fixed inset-0 z-[2000] bg-slate-950/90 flex items-center justify-center p-6 cursor-zoom-out"
         >
           <img
@@ -1425,7 +1519,9 @@ export default function DashboardPage() {
             className="max-w-full max-h-full rounded-xl shadow-2xl border border-white/20"
           />
           <button
+            ref={photoClose}
             type="button"
+            aria-label={t('staff.closePhoto')}
             onClick={() => setPreviewPhoto(null)}
             className="absolute top-5 right-5 p-2 rounded-full bg-white/10 hover:bg-white/20 text-white cursor-pointer"
           >
@@ -1443,7 +1539,7 @@ function FilterChip({ active, label, count, onClick }) {
       type="button"
       onClick={onClick}
       aria-pressed={active}
-      className="civic-metric shrink-0 cursor-pointer whitespace-nowrap border text-xs font-semibold"
+      className="civic-metric cursor-pointer border text-xs font-semibold"
     >
       <strong className="tabular-nums">{count}</strong>
       <span>{label}</span>

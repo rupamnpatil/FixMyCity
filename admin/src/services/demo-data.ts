@@ -1,10 +1,13 @@
 import roadBefore from '../assets/demo/road-before.webp';
 import roadAfter from '../assets/demo/road-after.webp';
+import type { Residence } from '../context/AuthContext';
 
 export type Ward = {
   _id: string;
   name: string;
   department: string;
+  wardId?: string;
+  wardName?: string;
   boundary: { type: 'Polygon'; coordinates: number[][][] };
 };
 
@@ -22,6 +25,7 @@ export type Account = {
   points: number;
   badges: string[];
   tokenVersion: number;
+  residence?: Residence | null;
 };
 
 export type Report = {
@@ -61,9 +65,9 @@ export function createDemoData() {
     boundary: { type: 'Polygon', coordinates: [[[west, south], [east, south], [east, north], [west, north], [west, south]]] },
   });
   const wards = [
-    ward('kothrud', 'Kothrud–Bavdhan', 'Roads', 73.770, 18.486, 73.835, 18.535),
-    ward('shivajinagar', 'Shivajinagar', 'Electrical', 73.818, 18.523, 73.872, 18.566),
-    ward('hadapsar', 'Hadapsar–Mundhwa', 'Sanitation', 73.904, 18.481, 73.982, 18.545),
+    ward('ward-01', 'Ward 01', 'Roads', 73.770, 18.486, 73.835, 18.535),
+    ward('ward-02', 'Ward 02', 'Electrical', 73.818, 18.523, 73.872, 18.566),
+    ward('ward-03', 'Ward 03', 'Sanitation', 73.904, 18.481, 73.982, 18.545),
   ];
   const account = (id: string, name: string, role: Account['role'], authorityId: string | null, points = 0): Account => ({
     _id: id, name, email: `${id}@fixmycity.example`, role, authorityId, points, password: demoPassword,
@@ -71,20 +75,20 @@ export function createDemoData() {
     tokenVersion: 0, badges: role === 'citizen' ? ['Verified'] : [],
   });
   const accounts = [
-    account(roles.citizen, 'Aarav Kulkarni', 'citizen', null, 45),
-    account(roles.officer, 'Neha Patil', 'admin', 'kothrud'),
-    account(roles.super, 'Meera Rao', 'admin', null),
-    ...['Ananya Deshmukh', 'Farhan Shaikh', 'Isha Joshi', 'Rohan Shinde', 'Zoya Khan', 'Devika Pawar', 'Sahil More', 'Nisha Jadhav', 'Sagar Desai'].map((name, i) => account(`citizen-${i}`, name, 'citizen', null, 185 - i * 15)),
+    account(roles.citizen, 'Demo Citizen', 'citizen', null, 45),
+    account(roles.officer, 'Demo Roads Officer', 'admin', 'ward-01'),
+    account(roles.super, 'Demo Super Admin', 'admin', null),
+    ...Array.from({ length: 9 }, (_, i) => account(`citizen-${i}`, `Demo Citizen ${i + 1}`, 'citizen', null, 185 - i * 15)),
   ];
   const rows: [string, string, string, number, number, string, string, string, number][] = [
-    ['pothole', 'Pothole on Paud Road near the bus stop', 'Paud Road, Kothrud', 73.8081, 18.5099, 'kothrud', 'resolved', 'resident', 90],
-    ['pothole', 'Damaged road surface outside the market entrance', 'Karve Road, Kothrud', 73.8206, 18.5038, 'kothrud', 'submitted', 'citizen-0', 78],
-    ['streetlight', 'Two streetlights out by the pedestrian crossing', 'JM Road, Shivajinagar', 73.8500, 18.5303, 'shivajinagar', 'in_progress', 'citizen-1', 27],
-    ['sanitation', 'Overflowing public bins by the market gate', 'Gadital, Hadapsar', 73.9298, 18.5064, 'hadapsar', 'assigned', 'citizen-2', 15],
-    ['drainage', 'Blocked drain near the school entrance', 'Bavdhan, Pune', 73.7820, 18.5203, 'kothrud', 'submitted', 'citizen-3', 4],
+    ['pothole', 'Pothole near the bus stop', 'Bus stop, Ward 01', 73.8081, 18.5099, 'ward-01', 'resolved', 'resident', 90],
+    ['pothole', 'Damaged road surface outside the market entrance', 'Market entrance, Ward 01', 73.8206, 18.5038, 'ward-01', 'submitted', 'citizen-0', 78],
+    ['streetlight', 'Two streetlights out by the pedestrian crossing', 'Pedestrian crossing, Ward 02', 73.8500, 18.5303, 'ward-02', 'in_progress', 'citizen-1', 27],
+    ['sanitation', 'Overflowing public bins by the market gate', 'Market gate, Ward 03', 73.9298, 18.5064, 'ward-03', 'assigned', 'citizen-2', 15],
+    ['drainage', 'Blocked drain near the school entrance', 'School entrance, Ward 01', 73.7820, 18.5203, 'ward-01', 'submitted', 'citizen-3', 4],
   ];
   const reports: Report[] = rows.map(([category, description, address, lng, lat, ward, status, reporter, hours], i) => ({
-    _id: `pune-${1001 + i}`, category, description, address, ward, reporter,
+    _id: `demo-report-${1001 + i}`, category, description, address, ward, reporter,
     location: { type: 'Point', coordinates: [lng, lat] },
     photoUrl: roadBefore, resolvedPhotoUrl: status === 'resolved' ? roadAfter : '',
     resolvedAt: status === 'resolved' ? ago(48) : null, awardedResolution: status === 'resolved',
@@ -98,10 +102,10 @@ export function createDemoData() {
   }));
   const announcements = [
     { _id: 'monsoon', title: 'Monsoon drain inspections', body: 'Ward teams are inspecting storm drains this week. Please flag blocked drains with a photo and a map pin.', severity: 'important', authorityId: null as string | null, createdBy: roles.super as string, createdAt: ago(9), expiresAt: new Date(now + 6 * 86400000).toISOString() as string | null },
-    { _id: 'road-works', title: 'Paud Road resurfacing', body: 'Expect intermittent lane restrictions near the bus stop while the resurfacing work is inspected.', severity: 'normal', authorityId: 'kothrud', createdBy: roles.officer, createdAt: ago(25), expiresAt: null },
+    { _id: 'road-works', title: 'Road resurfacing', body: 'Expect intermittent lane restrictions near the bus stop while the resurfacing work is inspected.', severity: 'normal', authorityId: 'ward-01', createdBy: roles.officer, createdAt: ago(25), expiresAt: null },
   ];
   const notifications = [
-    { _id: 'repair-ready', userId: roles.citizen as string, title: 'Paud Road repair completed', message: 'The ward added a completion photo to your report.', link: '/app/ticket/pune-1001', read: false, createdAt: ago(2) },
+    { _id: 'repair-ready', userId: roles.citizen as string, title: 'Road repair completed', message: 'The ward added a completion photo to your report.', link: '/app/ticket/demo-report-1001', read: false, createdAt: ago(2) },
   ];
   return { accounts, wards, reports, announcements, notifications };
 }

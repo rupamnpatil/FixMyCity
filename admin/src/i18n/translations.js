@@ -115,7 +115,7 @@ export const WEB_TRANSLATIONS = {
     preview: {
       label: 'Example report',
       title: 'Pothole near a bus stop',
-      location: 'Paud Road, Kothrud',
+      location: 'Bus stop, sample ward',
       compare: 'Drag to compare the repair',
       reportedPhoto: 'Photo submitted by the resident',
       statusGroup: 'Sample report status',
@@ -348,7 +348,7 @@ export const WEB_TRANSLATIONS = {
     preview: {
       label: 'नमूना शिकायत',
       title: 'बस स्टॉप के पास गड्ढा',
-      location: 'पौड रोड, कोथरुड',
+      location: 'बस स्टॉप, नमूना वार्ड',
       compare: 'मरम्मत से पहले और बाद की तस्वीरें देखने के लिए खींचें',
       reportedPhoto: 'नागरिक द्वारा भेजी गई तस्वीर',
       statusGroup: 'नमूना शिकायत की स्थिति',
@@ -581,7 +581,7 @@ export const WEB_TRANSLATIONS = {
     preview: {
       label: 'नमुना तक्रार',
       title: 'बस थांब्याजवळ खड्डा',
-      location: 'पौड रोड, कोथरूड',
+      location: 'बस थांबा, नमुना प्रभाग',
       compare: 'दुरुस्तीपूर्वीचे आणि नंतरचे फोटो पाहण्यासाठी सरकवा',
       reportedPhoto: 'नागरिकाने पाठवलेला फोटो',
       statusGroup: 'नमुना तक्रारीची स्थिती',

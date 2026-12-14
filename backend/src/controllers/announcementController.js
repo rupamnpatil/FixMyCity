@@ -1,4 +1,5 @@
 const Announcement = require('../models/Announcement');
+const Authority = require('../models/Authority');
 const { isObjectIdOrHexString } = require('mongoose');
 
 function emitAdvisory(req, wardId, event, payload) {
@@ -18,6 +19,14 @@ exports.createAnnouncement = async (req, res) => {
   const targetAuthorityId = req.user?.authorityId
     ? req.user.authorityId._id || req.user.authorityId
     : authorityId || null;
+  if (targetAuthorityId && !isObjectIdOrHexString(targetAuthorityId)) {
+    return res.status(400).json({ success: false, message: 'Choose a valid ward.' });
+  }
+  const ward = targetAuthorityId ? await Authority.findById(targetAuthorityId).select('name wardId').lean() : null;
+  if (targetAuthorityId && !ward) {
+    return res.status(404).json({ success: false, message: 'Municipal ward not found.' });
+  }
+  const emailAlert = Boolean(ward || (authorityId === null && req.body.sendCitywideEmail === true));
 
   const ann = await Announcement.create({
     title: String(title).trim(),
@@ -26,15 +35,17 @@ exports.createAnnouncement = async (req, res) => {
     authorityId: targetAuthorityId,
     createdBy: req.user._id,
     expiresAt: expiresAt || null,
+    ...(emailAlert ? { emailDelivery: { nextAttemptAt: new Date(), wardName: ward?.name, wardId: ward?.wardId || targetAuthorityId } } : {}),
   });
 
   const populated = await Announcement.findById(ann._id)
     .populate('createdBy', 'name')
     .populate('authorityId', 'name department');
 
-  emitAdvisory(req, targetAuthorityId, 'announcement:new', populated || ann);
+  const published = populated || ann.toObject({ transform: (_doc, { emailDelivery, ...fields }) => fields });
+  emitAdvisory(req, targetAuthorityId, 'announcement:new', published);
 
-  res.status(201).json({ success: true, announcement: populated || ann });
+  res.status(201).json({ success: true, announcement: published });
 };
 
 exports.getAnnouncements = async (req, res) => {

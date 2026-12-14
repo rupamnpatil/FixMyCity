@@ -2,8 +2,10 @@ import { createDemoData, badgeLabels, badgeIds, categories, statuses, roles, typ
 import { emitDemo } from './socket';
 import roadBefore from '../assets/demo/road-before.webp';
 import roadAfter from '../assets/demo/road-after.webp';
+import type { Residence } from '../context/AuthContext';
+import { demoDepartments } from '../utils/departments';
 
-const storageKey = 'fixmycity.demo.data.v1';
+const storageKey = 'fixmycity.demo.data.v2';
 function load() {
   try {
     const saved = sessionStorage.getItem(storageKey);
@@ -23,7 +25,12 @@ const otpCodes = new Map<string, { code: string; issued: number; attempts: numbe
 const now = () => new Date().toISOString();
 const id = () => crypto.randomUUID();
 const wardById = (key: string | null) => db.wards.find((ward) => ward._id === key) ?? null;
+const teamWithBoundary = (team: Ward) => {
+  const ward = team.wardId ? wardById(team.wardId) : null;
+  return ward ? { ...team, wardName: ward.name, boundary: ward.boundary } : team;
+};
 const accountById = (key: string | null) => db.accounts.find((account) => account._id === key);
+const activeTeamOfficers = (team: string) => db.accounts.filter((entry) => entry.role === 'admin' && !entry.isSuspended && entry.authorityId === team).length;
 const active = (report: Report) => !['resolved', 'rejected'].includes(report.status);
 const MAX_OTP_AGE = 600000;
 
@@ -36,7 +43,7 @@ function persist() {
   try { sessionStorage.setItem(storageKey, JSON.stringify(db)); } catch { /* Keep large demo uploads in memory. */ }
 }
 function profile(account: Account) {
-  const { password: _, tokenVersion: __, ...publicAccount } = account;
+  const { password: _, tokenVersion: __, residence: ___, ...publicAccount } = account;
   return { ...publicAccount, id: account._id, authorityId: wardById(account.authorityId), smsVerificationAvailable: true };
 }
 function ticket(report: Report, user: Account) {
@@ -90,16 +97,24 @@ function area(ward: Ward) {
   }, 0));
 }
 function route(lng: number, lat: number, category: string) {
-  const departments = { pothole: 'Roads', streetlight: 'Electrical', traffic_signal: 'Electrical', sanitation: 'Sanitation', tree: 'Sanitation', water: 'Water', drainage: 'Water' } as Record<string, string>;
+  const departments = {
+    pothole: 'Roads', streetlight: 'Electrical', water: 'Water', drainage: 'Drainage', sanitation: 'Sanitation',
+    tree: 'Parks and Trees', traffic_signal: 'Traffic Signals', stray_animals: 'Animal Services', vandalism: 'Public Property',
+  } as Record<string, string>;
+  const existing = { drainage: 'Water', tree: 'Sanitation', traffic_signal: 'Electrical' } as Record<string, string>;
   const department = category ? (Object.hasOwn(departments, category) ? departments[category] : 'General') : null;
-  const matches = db.wards.filter((ward) => shapeContains(ward, lng, lat));
-  const authority = matches.filter((ward) => !department || ward.department === department || ward.department === 'General').sort((a, b) => {
-    if (department && a.department !== b.department) return a.department === department ? -1 : 1;
+  const priorities = [department, Object.hasOwn(existing, category) ? existing[category] : null, 'General'];
+  const matches = db.wards.filter((team) => department || !team.wardId).map(teamWithBoundary)
+    .filter((ward) => shapeContains(ward, lng, lat));
+  const authority = matches.filter((ward) => !department || priorities.includes(ward.department)).sort((a, b) => {
+    if (department && a.department !== b.department) return priorities.indexOf(a.department) - priorities.indexOf(b.department);
     return area(a) - area(b) || a._id.localeCompare(b._id);
   })[0] ?? null;
   const reason = !matches.length ? 'outside_coverage' : !authority ? 'no_department'
-    : !department ? 'location' : authority.department === department ? 'matched_department' : 'general_fallback';
-  return { authority, reason, department };
+    : !department ? 'location' : authority.department === department ? 'matched_department'
+    : authority.department === 'General' ? 'general_fallback' : 'department_fallback';
+  const matchingWards = matches.filter(({ wardId }) => !wardId).map(({ _id, name }) => ({ _id, name }));
+  return { authority, reason, department, matchingWards };
 }
 function near(report: Report, lng: number, lat: number, meters: number) {
   const [x, y] = report.location.coordinates;
@@ -192,6 +207,17 @@ type Input = Record<string, unknown>;
 function text(value: unknown) { return typeof value === 'string' ? value.trim() : ''; }
 function password(value: unknown) { if (typeof value !== 'string' || value.length < 8) fail(400, 'Use at least 8 characters.'); return value; }
 
+function readResidence(value: unknown): Residence | null {
+  if (value == null) return null;
+  const fields = value as Partial<Residence>;
+  if (typeof fields.address !== 'string' || !fields.address.trim() || fields.address.trim().length > 250) {
+    fail(400, 'Enter your permanent residence address.');
+  }
+  const wardId = fields.wardId ?? null;
+  if (wardId !== null && !db.wards.some((ward) => !ward.wardId && ward._id === wardId)) fail(400, 'Choose an available ward.');
+  return { address: fields.address.trim(), wardId, emailAlerts: Boolean(wardId && fields.emailAlerts !== false) };
+}
+
 export async function demoRequest(method: string, url: URL, input: Input, auth: string) {
   const path = url.pathname.replace(/^\/api(?=\/)/, '');
   const query = url.searchParams;
@@ -204,8 +230,9 @@ export async function demoRequest(method: string, url: URL, input: Input, auth: 
   if (path === '/public/stats' && get) return ok({
     reportCount: db.reports.length,
     resolvedCount: db.reports.filter((report) => report.status === 'resolved').length,
-    wardCount: db.wards.length,
+    wardCount: db.wards.filter((ward) => !ward.wardId).length,
   });
+  if (path === '/public/wards' && get) return ok({ wards: db.wards.filter((ward) => !ward.wardId).map(({ _id, name }) => ({ _id, name })) });
   if (path === '/auth/login' && post) {
     const account = db.accounts.find((item) => item.email === email && item.password === input.password);
     if (!account) fail(401, 'Email or password is incorrect.');
@@ -230,6 +257,7 @@ export async function demoRequest(method: string, url: URL, input: Input, auth: 
     if (db.accounts.some((entry) => entry.email === email)) fail(409, 'That email already has an account.');
     const account: Account = { _id: id(), name, email, password: secret, authorityId, role, phone: text(input.phone),
       isEmailVerified: role === 'admin', isPhoneVerified: false, isSuspended: false, points: 0, badges: [], tokenVersion: 0 };
+    if (role === 'citizen') account.residence = readResidence(input.residence);
     db.accounts.push(account);
     persist();
     return ok({ user: profile(account), ...(role === 'citizen' ? { token: token(account) } : {}) });
@@ -256,6 +284,15 @@ export async function demoRequest(method: string, url: URL, input: Input, auth: 
   const scoped = (report: Report) => !user.authorityId || user.authorityId === report.ward;
   const reportRows = (rows: Report[]) => rows.map((report) => ticket(report, user));
   if (path === '/auth/me' && get) return ok({ user: profile(user) });
+  if (path === '/users/me/residence' && (get || method === 'put')) {
+    if (staff) fail(403, 'Citizen access is required.');
+    if (!get) {
+      if (input.residence === undefined) fail(400, 'Provide or clear your residence address.');
+      user.residence = readResidence(input.residence);
+      persist();
+    }
+    return ok({ residence: user.residence ?? null });
+  }
   if (path === '/auth/logout-all' && post) { user.tokenVersion++; persist(); return ok({}); }
   if (path === '/auth/send-email-otp' && post) return ok(issueOtp(`email:${user._id}`));
   if (path === '/auth/verify-email-otp' && post) {
@@ -290,12 +327,17 @@ export async function demoRequest(method: string, url: URL, input: Input, auth: 
   if (path === '/reports/analytics' && get) { requireStaff(); return ok({ analytics: stats(db.reports.filter(scoped)) }); }
   if (get && ['/reports', '/reports/feed', '/reports/nearby', '/reports/my'].includes(path)) {
     if (path === '/reports') requireStaff();
+    const attention = path === '/reports' && query.get('attention') === 'true';
+    if (attention) requireSuper();
+    const unstaffed = attention ? new Set(db.wards.filter(({ _id }) => !activeTeamOfficers(_id)).map(({ _id }) => _id)) : null;
     const nearbyCategory = query.get('category');
     const terms = (query.get('q') || '').trim().slice(0, 100).toLowerCase().split(/[\s,]+/).filter(Boolean).slice(0, 5);
     const duplicateQueue = path === '/reports/nearby' && query.get('activeOnly') === 'true' && nearbyCategory
       ? route(lng, lat, nearbyCategory).authority?._id ?? null : undefined;
     let rows = db.reports.filter((row) => {
       if (path === '/reports' && !scoped(row)) return false;
+      if (unstaffed && (!active(row) || (row.ward && wardById(row.ward) && !unstaffed.has(row.ward)))) return false;
+      if (path === '/reports' && query.get('department') && wardById(row.ward)?.department !== query.get('department')) return false;
       if (path === '/reports/my' && row.reporter !== user._id) return false;
       if (path === '/reports/nearby' && !near(row, lng, lat, Number(query.get('radius')) || 5000)) return false;
       if (duplicateQueue !== undefined && row.ward !== duplicateQueue) return false;
@@ -324,7 +366,7 @@ export async function demoRequest(method: string, url: URL, input: Input, auth: 
     const limit = Math.min(1000, Math.max(1, Number(query.get('limit')) || 100));
     const totalCount = rows.length;
     rows = rows.slice((page - 1) * limit, page * limit);
-    return ok({ reports: reportRows(rows), count: rows.length, totalCount, page, totalPages: Math.max(1, Math.ceil(totalCount / limit)) });
+    return ok({ reports: reportRows(rows), count: rows.length, totalCount, page, totalPages: Math.max(1, Math.ceil(totalCount / limit)), ...(attention ? { attention: true } : {}) });
   }
   const vote = (report: Report, toggle: boolean) => {
     if (report.reporter === user._id) fail(400, 'You cannot upvote your own report.');
@@ -442,15 +484,14 @@ export async function demoRequest(method: string, url: URL, input: Input, auth: 
     persist();
     return ok({ report: ticket(report, user), flagged: report.flags.some((flag) => flag.userId === user._id) });
   }
-  if (path === '/authorities' && get) return ok({ authorities: db.wards.map((ward) => ({
-    ...ward, reportCount: db.reports.filter((report) => report.ward === ward._id).length,
+  if (path === '/authorities' && get) return ok({ departments: demoDepartments, authorities: db.wards.map((ward) => ({
+    ...teamWithBoundary(ward), reportCount: db.reports.filter((report) => report.ward === ward._id).length,
+    ...(superAdmin ? { activeOfficers: activeTeamOfficers(ward._id), openReportCount: db.reports.filter((report) => report.ward === ward._id && active(report)).length } : {}),
   })) });
   if (path === '/authorities/locate' && get) {
-    const { authority, reason, department } = route(lng, lat, query.get('category') || '');
-    const activeOfficers = authority && staff && !user.authorityId
-      ? db.accounts.filter((entry) => entry.role === 'admin' && !entry.isSuspended && entry.authorityId === authority._id).length
-      : undefined;
-    return ok({ authority, routing: { reason, department, activeOfficers } });
+    const { authority, reason, department, matchingWards } = route(lng, lat, query.get('category') || '');
+    const activeOfficers = authority && superAdmin ? activeTeamOfficers(authority._id) : undefined;
+    return ok({ authority, routing: { reason, department, activeOfficers, ...(superAdmin ? { matchingWards } : {}) } });
   }
   if (path === '/authorities' || path.startsWith('/authorities/')) {
     requireSuper();
@@ -459,19 +500,37 @@ export async function demoRequest(method: string, url: URL, input: Input, auth: 
     if (key && !existing) fail(404, 'Ward not found.');
     if (remove && existing) {
       if (db.accounts.some((account) => account.authorityId === key)) fail(409, 'Reassign staff before deleting this ward.');
+      if (db.wards.some((team) => team.wardId === key)) fail(409, 'Remove linked department teams first.');
       db.reports.forEach((report) => { if (report.ward === key) report.ward = null; });
       db.wards.splice(db.wards.indexOf(existing), 1);
       persist();
       return ok({ id: key });
     }
     if (!post && !patch) fail(404, 'Demo route not found.');
+    const department = text(input.department);
+    if (!demoDepartments.includes(department)) fail(400, 'Choose a valid department.');
+    if (post && input.wardId != null) {
+      const ward = wardById(text(input.wardId));
+      if (!ward || ward.wardId) fail(404, 'Ward not found.');
+      if (input.coordinates !== undefined || input.bounds !== undefined) fail(400, 'Department teams use the existing ward boundary.');
+      if (ward.department === department || db.wards.some((team) => team.wardId === ward._id && team.department === department)) {
+        fail(409, 'This ward already has that department.');
+      }
+      const authority: Ward = { _id: id(), name: `${ward.name} — ${department}`, department, wardId: ward._id, boundary: ward.boundary };
+      db.wards.push(authority);
+      persist();
+      return ok({ authority: teamWithBoundary(authority) });
+    }
+    if (existing?.wardId) fail(400, 'Edit the ward to change the shared boundary.');
+    if (existing && db.wards.some((team) => team.wardId === existing._id && team.department === department)) {
+      fail(409, 'This ward already has that department.');
+    }
     const coordinates = input.coordinates as number[][][] | undefined;
     const bounds = input.bounds as {minLat: number; minLng: number; maxLat: number; maxLng: number} | undefined;
     const box = bounds ? [[[bounds.minLng, bounds.minLat], [bounds.maxLng, bounds.minLat], [bounds.maxLng, bounds.maxLat], [bounds.minLng, bounds.maxLat], [bounds.minLng, bounds.minLat]]] : undefined;
     const ring = coordinates?.[0] || box?.[0] || existing?.boundary.coordinates[0];
     const name = text(input.name);
-    const department = text(input.department);
-    if (!name || !['Roads', 'Electrical', 'Sanitation', 'Water', 'General'].includes(department) || !ring || ring.length < 3 || ring.some((point) => point.some((value) => !Number.isFinite(value)))) fail(400, 'Enter a name, department, and valid ward boundary.');
+    if (!name || !ring || ring.length < 3 || ring.some((point) => point.some((value) => !Number.isFinite(value)))) fail(400, 'Enter a name, department, and valid ward boundary.');
     const authority: Ward = { _id: key || id(), name, department, boundary: { type: 'Polygon', coordinates: [[...ring, ...(String(ring[0]) !== String(ring.at(-1)) ? [ring[0]] : [])]] } };
     if (area(authority) === 0) fail(400, 'The boundary must enclose an area.');
     if (existing) Object.assign(existing, authority);
@@ -559,6 +618,7 @@ export async function demoRequest(method: string, url: URL, input: Input, auth: 
   if (path === '/users' && get) { requireSuper(); return ok({ users: db.accounts.map((entry) => ({ ...profile(entry), reportCount: userStats(entry).stats.reportCount })) }); }
   if (path === '/users/admin' && post) {
     requireSuper();
+    if (input.authorityId !== null && !text(input.authorityId)) fail(400, 'Choose a team or citywide access.');
     const ward = text(input.authorityId) || null;
     if (ward && !wardById(ward)) fail(404, 'Ward not found.');
     return createAccount('admin', ward);
@@ -585,7 +645,8 @@ export async function demoRequest(method: string, url: URL, input: Input, auth: 
 export async function simulateIncomingReport() {
   const resident = accountById(roles.citizen) || db.accounts.find((account) => account.role === 'citizen' && account.isEmailVerified && !account.isSuspended);
   const officer = accountById(roles.officer);
-  const ward = wardById(officer?.authorityId || 'kothrud');
+  const assignedTeam = wardById(officer?.authorityId || 'ward-01');
+  const ward = assignedTeam && teamWithBoundary(assignedTeam);
   if (!resident || !ward) fail(409, 'The sample resident or ward is unavailable.');
   const ring = ward.boundary.coordinates[0].slice(0, -1);
   const [centerLng, centerLat] = ring.reduce(([sumLng, sumLat], [lng, lat]) => [sumLng + lng / ring.length, sumLat + lat / ring.length], [0, 0]);

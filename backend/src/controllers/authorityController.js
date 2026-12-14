@@ -4,7 +4,7 @@ const Report = require('../models/Report');
 const User = require('../models/User');
 const { resolveAuthorityForLocation } = require('../services/routingService');
 
-const VALID_DEPARTMENTS = ['Roads', 'Electrical', 'Sanitation', 'Water', 'General'];
+const { DEPARTMENTS } = require('../utils/departments');
 
 /**
  * Normalize and validate polygon coordinates as GeoJSON [[[lng, lat], ...]].
@@ -65,12 +65,27 @@ function normalizePolygonCoordinates(coordinates, bounds) {
 }
 
 exports.createAuthority = async (req, res) => {
-  const { name, department, coordinates, bounds } = req.body;
-  if (!name || !String(name).trim() || !department) {
-    return res.status(400).json({ success: false, message: 'Zone name and department are required.' });
-  }
-  if (!VALID_DEPARTMENTS.includes(department)) {
+  const { name, department, coordinates, bounds, wardId } = req.body;
+  if (!DEPARTMENTS.includes(department)) {
     return res.status(400).json({ success: false, message: 'Invalid department.' });
+  }
+  if (wardId != null) {
+    if (typeof wardId !== 'string' || !mongoose.isObjectIdOrHexString(wardId) || coordinates !== undefined || bounds !== undefined) {
+      return res.status(400).json({ success: false, message: 'Choose a ward. Department teams use its existing boundary.' });
+    }
+    const ward = await Authority.findOne({ _id: wardId, wardId: null }).lean();
+    if (!ward) return res.status(404).json({ success: false, message: 'Ward not found.' });
+    if (ward.department === department) return res.status(409).json({ success: false, message: 'This ward already has that department.' });
+    try {
+      const team = await Authority.create({ name: `${ward.name} — ${department}`, department, wardId: ward._id });
+      return res.status(201).json({ success: true, authority: { ...team.toObject(), wardName: ward.name, boundary: ward.boundary } });
+    } catch (error) {
+      if (error.code !== 11000) throw error;
+      return res.status(409).json({ success: false, message: 'That department or team name is already in use.' });
+    }
+  }
+  if (typeof name !== 'string' || !name.trim()) {
+    return res.status(400).json({ success: false, message: 'Ward name is required.' });
   }
 
   const normalized = normalizePolygonCoordinates(coordinates, bounds);
@@ -79,7 +94,7 @@ exports.createAuthority = async (req, res) => {
   }
 
   const authority = await Authority.create({
-    name: String(name).trim(),
+    name: name.trim(),
     department,
     boundary: { type: 'Polygon', coordinates: normalized.coordinates },
   });
@@ -88,21 +103,32 @@ exports.createAuthority = async (req, res) => {
 };
 
 exports.getAllAuthorities = async (req, res) => {
-  const [authorities, counts] = await Promise.all([
+  const isSuperAdmin = req.user?.role === 'admin' && !req.user.authorityId;
+  const [authorities, counts, staffing] = await Promise.all([
     Authority.find().sort('name').lean(),
     Report.aggregate([
       { $match: { authorityId: { $ne: null } } },
-      { $group: { _id: '$authorityId', count: { $sum: 1 } } },
+      { $group: { _id: '$authorityId', count: { $sum: 1 }, open: {
+        $sum: { $cond: [{ $in: ['$status', ['resolved', 'rejected']] }, 0, 1] },
+      } } },
     ]),
+    isSuperAdmin ? User.aggregate([
+      { $match: { role: 'admin', authorityId: { $ne: null }, isSuspended: { $ne: true } } },
+      { $group: { _id: '$authorityId', count: { $sum: 1 } } },
+    ]) : [],
   ]);
 
-  const countMap = new Map(counts.map((c) => [String(c._id), c.count]));
-  const enriched = authorities.map((a) => ({
+  const countMap = new Map(counts.map((row) => [String(row._id), row]));
+  const staffMap = new Map(staffing.map((row) => [String(row._id), row.count]));
+  const wards = new Map(authorities.filter((entry) => !entry.wardId).map((entry) => [String(entry._id), entry]));
+  const enriched = authorities.filter((a) => !a.wardId || wards.has(String(a.wardId))).map((a) => ({
     ...a,
-    reportCount: countMap.get(String(a._id)) || 0,
+    ...(a.wardId ? { wardName: wards.get(String(a.wardId)).name, boundary: wards.get(String(a.wardId)).boundary } : {}),
+    reportCount: countMap.get(String(a._id))?.count ?? 0,
+    ...(isSuperAdmin ? { openReportCount: countMap.get(String(a._id))?.open ?? 0, activeOfficers: staffMap.get(String(a._id)) ?? 0 } : {}),
   }));
 
-  res.json({ success: true, count: enriched.length, authorities: enriched });
+  res.json({ success: true, count: enriched.length, authorities: enriched, departments: DEPARTMENTS });
 };
 
 exports.updateAuthority = async (req, res) => {
@@ -115,6 +141,9 @@ exports.updateAuthority = async (req, res) => {
   if (!authority) {
     return res.status(404).json({ success: false, message: 'Municipal zone not found.' });
   }
+  if (authority.wardId) {
+    return res.status(400).json({ success: false, message: 'Edit the ward to change the shared boundary.' });
+  }
 
   const { name, department, coordinates, bounds } = req.body;
 
@@ -126,8 +155,11 @@ exports.updateAuthority = async (req, res) => {
   }
 
   if (department !== undefined) {
-    if (!VALID_DEPARTMENTS.includes(department)) {
+    if (!DEPARTMENTS.includes(department)) {
       return res.status(400).json({ success: false, message: 'Invalid department.' });
+    }
+    if (department !== authority.department && await Authority.exists({ wardId: id, department })) {
+      return res.status(409).json({ success: false, message: 'This ward already has that department.' });
     }
     authority.department = department;
   }
@@ -156,13 +188,19 @@ exports.deleteAuthority = async (req, res) => {
       message: 'Reassign users connected to this ward before deleting it.',
     });
   }
+  if (await Authority.exists({ wardId: id })) {
+    return res.status(409).json({ success: false, message: 'Remove the linked department teams before deleting this ward.' });
+  }
 
   const authority = await Authority.findByIdAndDelete(id);
   if (!authority) {
     return res.status(404).json({ success: false, message: 'Municipal zone not found.' });
   }
 
-  await Report.updateMany({ authorityId: id }, { $set: { authorityId: null } });
+  await Promise.all([
+    Report.updateMany({ authorityId: id }, { $set: { authorityId: null } }),
+    User.updateMany({ 'residence.wardId': id }, { $set: { 'residence.wardId': null, 'residence.emailAlerts': false } }),
+  ]);
 
   res.json({ success: true, message: 'Municipal zone deleted.', id });
 };
@@ -178,10 +216,12 @@ exports.locateAuthority = async (req, res) => {
       !Number.isFinite(x) || Math.abs(x) > 180 || !Number.isFinite(y) || Math.abs(y) > 90) {
     return res.status(400).json({ success: false, message: 'Enter valid longitude and latitude.' });
   }
-  const { authority, department, reason } = await resolveAuthorityForLocation(x, y, typeof category === 'string' ? category : null);
+  const isSuperAdmin = req.user?.role === 'admin' && !req.user.authorityId;
+  const { authority, department, reason, matchingWards } = await resolveAuthorityForLocation(x, y, typeof category === 'string' ? category : null, { includeMatchingWards: isSuperAdmin });
   const routing = { department, reason };
-  if (authority && req.user?.role === 'admin' && !req.user.authorityId) {
-    routing.activeOfficers = await User.countDocuments({ role: 'admin', authorityId: authority._id, isSuspended: { $ne: true } });
+  if (isSuperAdmin) {
+    routing.matchingWards = matchingWards;
+    if (authority) routing.activeOfficers = await User.countDocuments({ role: 'admin', authorityId: authority._id, isSuspended: { $ne: true } });
   }
   res.json({ success: true, authority, routing });
 };

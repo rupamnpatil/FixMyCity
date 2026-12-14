@@ -2,6 +2,7 @@ const mongoose = require('mongoose');
 const Report = require('../models/Report');
 const Authority = require('../models/Authority');
 const User = require('../models/User');
+const { DEPARTMENTS } = require('../utils/departments');
 const upload = require('../middleware/upload');
 const {
   uploadToCloudinary,
@@ -241,7 +242,7 @@ exports.createReport = async (req, res) => {
   }
 
   const routingNote = authority
-    ? `Sent to ${authority.name} (${authority.department})${reason === 'general_fallback' ? ` because no ${department} team covers this spot` : ''}.`
+    ? `Sent to ${authority.name} (${authority.department})${['general_fallback', 'department_fallback'].includes(reason) ? ` because no ${department} team covers this spot` : ''}.`
     : reason === 'no_department'
       ? `Waiting for staff to pick a team. The ${department} and general teams do not cover this spot.`
       : 'Waiting for staff to pick a team. No teams cover this spot yet.';
@@ -414,12 +415,15 @@ exports.getMyReports = async (req, res) => {
 };
 
 exports.getAllReports = async (req, res) => {
-  const { status, category, authorityId, flagged, overdue, q, sort, page = 1, limit = 100 } = req.query;
+  const { status, category, authorityId, department, flagged, overdue, attention, q, sort, page = 1, limit = 100 } = req.query;
   if (status && !VALID_STATUSES.includes(status)) {
     return res.status(400).json({ success: false, message: 'Invalid report status.' });
   }
   if (category && !VALID_CATEGORIES.includes(category)) {
     return res.status(400).json({ success: false, message: 'Invalid report category.' });
+  }
+  if (department && !DEPARTMENTS.includes(department)) {
+    return res.status(400).json({ success: false, message: 'Invalid department.' });
   }
   const filter = {};
   if (status) filter.status = status;
@@ -433,6 +437,13 @@ exports.getAllReports = async (req, res) => {
   }
 
   const userWardId = getUserWardId(req.user);
+  if (attention === 'true') {
+    if (req.user?.role !== 'admin' || userWardId) {
+      return res.status(403).json({ success: false, message: 'Citywide access is required to view reports needing attention.' });
+    }
+    const staffedTeamIds = await User.distinct('authorityId', { role: 'admin', authorityId: { $ne: null }, isSuspended: { $ne: true } });
+    filter.$nor = [{ status: { $in: ['resolved', 'rejected'] } }, { authorityId: { $in: staffedTeamIds } }];
+  }
   if (userWardId) {
     filter.authorityId = userWardId;
   } else if (authorityId) {
@@ -440,6 +451,11 @@ exports.getAllReports = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Invalid authority ID.' });
     }
     filter.authorityId = authorityId === 'unassigned' ? null : authorityId;
+  }
+  if (department) {
+    const scope = filter.authorityId;
+    const teamIds = scope === null ? [] : await Authority.distinct('_id', { department, ...(scope ? { _id: scope } : {}) });
+    filter.authorityId = { $in: teamIds };
   }
   await addReportSearch(filter, q, true);
 
@@ -482,6 +498,7 @@ exports.getAllReports = async (req, res) => {
     totalCount,
     page: pageNum,
     totalPages: Math.max(1, Math.ceil(totalCount / limitNum)),
+    ...(attention === 'true' ? { attention: true } : {}),
     reports,
   });
 };

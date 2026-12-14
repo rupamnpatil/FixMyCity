@@ -18,6 +18,7 @@ const mongoose = require('mongoose');
 const app = require('./app');
 const connectDB = require('./config/db');
 const initSocket = require('./sockets/socketHandler');
+const { startAnnouncementEmailDelivery } = require('./services/announcementEmailService');
 const { corsOriginCallback, isOriginAllowed } = require('./utils/corsConfig');
 
 const PORT = process.env.PORT || 5000;
@@ -65,6 +66,7 @@ const REQUEST_TIMEOUT_MS = parseInt(process.env.REQUEST_TIMEOUT_MS, 10) || 30000
 
   // Make io accessible in controllers
   app.set('io', io);
+  startAnnouncementEmailDelivery();
 
   server.listen(PORT, () =>
     console.log(`🚀 Server running on http://localhost:${PORT}`)
