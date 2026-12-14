@@ -4,6 +4,8 @@ const {
   getMyStats,
   getLeaderboard,
   getUserById,
+  getMyResidence,
+  updateMyResidence,
   updateMe,
   registerPushToken,
   changeMyPassword,
@@ -15,6 +17,8 @@ const {
 } = require('../controllers/userController');
 
 router.get('/me/stats', protect, getMyStats);
+router.get('/me/residence', protect, authorize('citizen'), getMyResidence);
+router.put('/me/residence', protect, authorize('citizen'), updateMyResidence);
 router.patch('/me', protect, updateMe);
 router.post('/me/push-token', protect, registerPushToken);
 router.patch('/me/password', protect, changeMyPassword);

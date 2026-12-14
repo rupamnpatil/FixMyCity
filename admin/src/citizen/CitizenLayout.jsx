@@ -36,6 +36,7 @@ export default function CitizenLayout() {
     { to: '/app/profile', label: t('nav.profile'), icon: User },
     { to: '/app/emergency', label: t('nav.emergency'), icon: PhoneCall },
   ];
+  const mobileTabs = navItems.filter(({ to }) => ['/app/feed', '/app/map', '/app/report', '/app/my-reports', '/app/profile'].includes(to));
 
   const handleLogout = () => {
     logout();
@@ -44,6 +45,7 @@ export default function CitizenLayout() {
 
   return (
     <div className={`atlas-workspace civic-workspace min-h-screen flex flex-col lg:pb-0 ${demoMode ? 'pb-[calc(9rem+env(safe-area-inset-bottom))]' : 'pb-[calc(4rem+env(safe-area-inset-bottom))]'}`}>
+      <a href="#citizen-content" className="atlas-skip-link">{t('access.skip')}</a>
       <header className="civic-toolbar px-3 sm:px-6 min-h-16 flex items-center justify-between gap-2 sticky top-0 z-40">
         <Link to="/app/feed" className="civic-brand min-w-0">
           <span className="atlas-brand-mark"><Waypoints size={19} aria-hidden="true" /></span>
@@ -93,10 +95,10 @@ export default function CitizenLayout() {
         </nav>
         </aside>
 
-      <main className="civic-citizen-content min-w-0 flex-1 px-3 sm:px-7 py-4 sm:py-7">
-        <nav aria-label={t('citizenUI.more')} className="mb-3 flex flex-wrap gap-1.5 lg:hidden">
+      <main id="citizen-content" tabIndex={-1} className="civic-citizen-content min-w-0 flex-1 px-3 sm:px-7 py-4 sm:py-7">
+        <nav aria-label={t('citizenUI.more')} className="atlas-citizen-quick-nav mb-3 grid grid-cols-3 gap-1.5 lg:hidden">
           {navItems.filter(({ to }) => ['/app/rewards', '/app/alerts', '/app/emergency'].includes(to)).map(({ to, label, icon: Icon }) => (
-            <NavLink key={to} to={to} className="civic-nav-item inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-[var(--civic-line)] bg-white px-2 text-xs font-semibold">
+            <NavLink key={to} to={to} className="civic-nav-item flex min-h-11 min-w-0 flex-wrap items-center justify-center gap-1 rounded-xl border border-[var(--civic-line)] bg-white px-1.5 py-1 text-center text-xs font-semibold leading-tight">
               <Icon size={14} aria-hidden="true" />{label}
             </NavLink>
           ))}
@@ -107,13 +109,7 @@ export default function CitizenLayout() {
 
       {/* Mobile Bottom Tab Bar */}
       <nav aria-label={t('citizenUI.mobileNav')} className="civic-mobile-nav lg:hidden fixed bottom-0 inset-x-0 border-t z-40 grid grid-cols-5 h-[calc(4rem+env(safe-area-inset-bottom))] px-1 pb-[env(safe-area-inset-bottom)]">
-        {[
-          { to: '/app/feed', label: t('nav.feed'), icon: Home },
-          { to: '/app/map', label: t('nav.map'), icon: MapIcon },
-          { to: '/app/report', label: t('nav.report'), icon: PlusCircle },
-          { to: '/app/my-reports', label: t('nav.myReports'), icon: ClipboardList },
-          { to: '/app/profile', label: t('nav.profile'), icon: User },
-        ].map((item) => {
+        {mobileTabs.map((item) => {
           const Icon = item.icon;
           return (
             <NavLink

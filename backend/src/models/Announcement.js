@@ -1,5 +1,15 @@
 const mongoose = require('mongoose');
 
+const emailDeliverySchema = new mongoose.Schema({
+  nextAttemptAt: { type: Date, required: true },
+  wardName: String,
+  wardId: mongoose.Schema.Types.ObjectId,
+  lease: String,
+  cursor: mongoose.Schema.Types.ObjectId,
+  retryRecipient: mongoose.Schema.Types.ObjectId,
+  attempts: { type: Number, default: 0 },
+}, { _id: false });
+
 const announcementSchema = new mongoose.Schema(
   {
     title: { type: String, required: true, maxlength: 120 },
@@ -20,8 +30,11 @@ const announcementSchema = new mongoose.Schema(
       required: true,
     },
     expiresAt: { type: Date, default: null },
+    emailDelivery: { type: emailDeliverySchema, select: false },
   },
   { timestamps: true }
 );
+
+announcementSchema.index({ 'emailDelivery.nextAttemptAt': 1 }, { sparse: true });
 
 module.exports = mongoose.model('Announcement', announcementSchema);

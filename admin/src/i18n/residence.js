@@ -1,0 +1,32 @@
+export const residenceLabels = {
+  en: {
+    title: 'Permanent residence', add: 'Add my permanent address (optional)', address: 'Permanent address', ward: 'Your ward',
+    noWard: 'Select a ward if listed', missingWard: 'Ward no longer available', wardError: 'Could not load wards.',
+    signupHold: 'Address saving is temporarily unavailable. Try again or sign up without an address and add it later in Profile.',
+    loading: 'Loading your residence details…', loadError: 'Could not load your residence details.',
+    email: 'Email me alerts for my ward and the city', help: 'Your address is private. Choose your ward for email alerts, which start after you verify your email.',
+    save: 'Save residence', saved: 'Residence details saved.', error: 'Could not save your residence details.',
+    clear: 'Remove address', cleared: 'Residence details removed.', selectArea: 'Choose an area',
+    adminHint: 'Publishing queues an email for residents in the selected ward who turned on alerts. Citywide alerts reach subscribers in all wards.',
+  },
+  mr: {
+    title: 'कायमचे निवासस्थान', add: 'माझा कायमचा पत्ता जोडा (ऐच्छिक)', address: 'कायमचा पत्ता', ward: 'तुमचा प्रभाग',
+    noWard: 'यादीत असल्यास प्रभाग निवडा', missingWard: 'हा प्रभाग आता उपलब्ध नाही', wardError: 'प्रभागांची यादी लोड करता आली नाही.',
+    signupHold: 'सध्या पत्ता जतन करता येत नाही. पुन्हा प्रयत्न करा किंवा पत्त्याशिवाय खाते तयार करून नंतर प्रोफाइलमध्ये पत्ता जोडा.',
+    loading: 'तुमच्या निवासस्थानाची माहिती लोड होत आहे…', loadError: 'तुमच्या निवासस्थानाची माहिती लोड करता आली नाही.',
+    email: 'माझ्या प्रभागातील आणि शहरातील सूचना मला ईमेलने पाठवा', help: 'तुमचा पत्ता खाजगी आहे. ईमेल सूचनांसाठी तुमचा प्रभाग निवडा. तुमचा ईमेल सत्यापित केल्यानंतर सूचना मिळतील.',
+    save: 'पत्ता जतन करा', saved: 'निवासस्थानाची माहिती जतन केली.', error: 'निवासस्थानाची माहिती जतन करता आली नाही.',
+    clear: 'पत्ता काढा', cleared: 'निवासस्थानाची माहिती काढली.', selectArea: 'क्षेत्र निवडा',
+    adminHint: 'निवडलेल्या प्रभागात ईमेल सूचना सुरू केलेल्या रहिवाशांना ईमेल जाईल. शहरभरातील सूचना सर्व प्रभागांतील अशा रहिवाशांना जातात.',
+  },
+  hi: {
+    title: 'स्थायी निवास', add: 'मेरा स्थायी पता जोड़ें (वैकल्पिक)', address: 'स्थायी पता', ward: 'आपका वार्ड',
+    noWard: 'सूची में हो तो अपना वार्ड चुनें', missingWard: 'यह वार्ड अब उपलब्ध नहीं है', wardError: 'वार्ड की सूची लोड नहीं हो सकी।',
+    signupHold: 'अभी पता सहेजा नहीं जा सकता। फिर कोशिश करें या बिना पते के खाता बनाकर बाद में प्रोफ़ाइल में पता जोड़ें।',
+    loading: 'आपके निवास की जानकारी लोड हो रही है…', loadError: 'आपके निवास की जानकारी लोड नहीं हो सकी।',
+    email: 'मेरे वार्ड और शहर की सूचनाएँ ईमेल से भेजें', help: 'आपका पता निजी है। ईमेल सूचनाओं के लिए अपना वार्ड चुनें। ईमेल सत्यापित करने के बाद सूचनाएँ मिलने लगेंगी।',
+    save: 'पता सहेजें', saved: 'निवास की जानकारी सहेज ली गई है।', error: 'निवास की जानकारी सहेजी नहीं जा सकी।',
+    clear: 'पता हटाएँ', cleared: 'निवास की जानकारी हटा दी गई है।', selectArea: 'क्षेत्र चुनें',
+    adminHint: 'सूचना प्रकाशित करने पर चुने गए वार्ड में ईमेल सूचनाएँ चालू रखने वाले निवासियों को ईमेल भेजा जाएगा। पूरे शहर की सूचनाएँ ऐसे सभी निवासियों को मिलती हैं।',
+  },
+};

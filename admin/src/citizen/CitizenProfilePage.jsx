@@ -5,6 +5,7 @@ import client from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { useToast } from '../context/ToastContext';
+import ResidenceProfile from './ResidenceProfile';
 
 export default function CitizenProfilePage() {
   const { user, updateUser, logout, persistSession } = useAuth();
@@ -83,6 +84,7 @@ export default function CitizenProfilePage() {
   return (
     <div className="max-w-2xl mx-auto space-y-5">
       <h1 className="civic-page-heading">{t('profile.title')}</h1>
+      <ResidenceProfile />
 
       {/* Verification Status */}
       {user?.isEmailVerified ? (

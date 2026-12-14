@@ -19,6 +19,7 @@ import {
   CheckCircle2,
   AlertTriangle,
   Compass,
+  MapPin,
   ShieldAlert,
 } from 'lucide-react';
 import 'leaflet/dist/leaflet.css';
@@ -30,16 +31,7 @@ import { CATEGORIES } from '../utils/civicConstants';
 import { demoMode } from '../services/config';
 import LocationSearch from '../components/LocationSearch';
 import { useLanguage } from '../context/LanguageContext';
-
-const DEPARTMENTS = ['Roads', 'Electrical', 'Sanitation', 'Water', 'General'];
-
-const DEPT_COLORS = {
-  Roads: '#1D4ED8',
-  Electrical: '#D97706',
-  Sanitation: '#059669',
-  Water: '#0F766E',
-  General: '#0B1F3A',
-};
+import { departmentColors, existingDepartments } from '../utils/departments';
 
 function geoJsonToLatLngs(boundary) {
   const ring = boundary?.coordinates?.[0];
@@ -57,8 +49,8 @@ function MapController({ focusPolygon, searchFly, drawMode, onAddPoint, onTestPo
   }, [focusPolygon, map]);
 
   useEffect(() => {
-    if (searchFly?.lat && searchFly?.lng) {
-      map.flyTo([searchFly.lat, searchFly.lng], searchFly.zoom || 13, { duration: 1.0 });
+    if (Number.isFinite(searchFly?.lat) && Number.isFinite(searchFly?.lng)) {
+      map.setView([searchFly.lat, searchFly.lng], 14);
     }
   }, [searchFly, map]);
 
@@ -79,9 +71,17 @@ export default function AuthoritiesPage() {
   const isWardOfficer = Boolean(user?.authorityId);
 
   const [authorities, setAuthorities] = useState([]);
+  const [departments, setDepartments] = useState(existingDepartments);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [loading, setLoading] = useState(true);
   const [selectedId, setSelectedId] = useState(null);
+  const [mode, setMode] = useState('browse');
+  const [wardQuery, setWardQuery] = useState('');
   const [editingId, setEditingId] = useState(null);
+  const [parentWard, setParentWard] = useState(null);
+  const formRef = useRef(null);
+  const mapRef = useRef(null);
+  const wardActionRef = useRef(null);
 
   const [name, setName] = useState('');
   const [department, setDepartment] = useState('Roads');
@@ -101,13 +101,25 @@ export default function AuthoritiesPage() {
   // Place search geocoder
   const { t, getCategoryLabel, getDepartmentLabel } = useLanguage();
   const [searchFly, setSearchFly] = useState(null);
+  const wards = useMemo(() => authorities.filter((authority) => !authority.wardId), [authorities]);
+  const selectedWard = wards.find(({ _id }) => _id === selectedId);
+  const wardTeams = selectedWard ? [selectedWard, ...authorities.filter(({ wardId }) => wardId === selectedWard._id)] : [];
+  const wardSearch = wardQuery.trim().toLowerCase();
+  const visibleWards = wards.filter(({ name }) => name.toLowerCase().includes(wardSearch));
+  const editing = mode === 'edit';
+  const testing = mode === 'test';
 
   const fetchAuthorities = async () => {
+    setLoadFailed(false);
     try {
       const res = await client.get('/authorities');
-      setAuthorities(res.data.authorities || []);
-    } catch (err) {
-      console.log(err.message);
+      const next = res.data.authorities || [];
+      setAuthorities(next);
+      setSelectedId((current) => next.some(({ _id, wardId }) => _id === current && !wardId)
+        ? current : next.find(({ wardId }) => !wardId)?._id ?? null);
+      if (Array.isArray(res.data.departments) && res.data.departments.length) setDepartments(res.data.departments);
+    } catch {
+      setLoadFailed(true);
     } finally {
       setLoading(false);
     }
@@ -118,15 +130,31 @@ export default function AuthoritiesPage() {
     return () => routeTestRequest.current?.abort();
   }, []);
 
+  useEffect(() => {
+    if (mode === 'edit' || mode === 'add') {
+      formRef.current?.focus();
+      formRef.current?.scrollIntoView({ block: 'nearest' });
+    }
+  }, [mode]);
+
   const resetForm = () => {
     setEditingId(null);
+    setParentWard(null);
     setName('');
     setDepartment('Roads');
+    setInputMode('draw');
     setDrawPoints([]);
     setBbox({ minLat: '', maxLat: '', minLng: '', maxLng: '' });
   };
 
+  const closeForm = () => {
+    resetForm();
+    setMode('browse');
+    requestAnimationFrame(() => wardActionRef.current?.focus());
+  };
+
   const startEdit = (auth) => {
+    setParentWard(null);
     setEditingId(auth._id);
     setSelectedId(auth._id);
     setName(auth.name);
@@ -141,32 +169,47 @@ export default function AuthoritiesPage() {
       latLngs.pop();
     }
     setDrawPoints(latLngs);
+    setMode('edit');
+  };
+
+  const availableDepartments = (ward) => departments.filter((entry) => entry !== ward.department
+    && !authorities.some((team) => team.wardId === ward._id && team.department === entry));
+
+  const startTeam = (ward) => {
+    resetForm();
+    setParentWard(ward);
+    setSelectedId(ward._id);
+    setDepartment(availableDepartments(ward)[0]);
+    setMode('add');
   };
 
   const handleSave = async (e) => {
     e.preventDefault();
-    if (!name.trim()) return showToast('Please enter a ward/zone name.', 'error');
+    if (!parentWard && !name.trim()) return showToast('Please enter a ward/zone name.', 'error');
 
-    const payload = { name: name.trim(), department };
-    if (inputMode === 'draw') {
+    const payload = parentWard ? { wardId: parentWard._id, department } : { name: name.trim(), department };
+    if (!parentWard && inputMode === 'draw') {
       if (drawPoints.length < 3) {
         return showToast('Click at least 3 points on the map to form a boundary.', 'error');
       }
       payload.coordinates = [drawPoints.map(([lat, lng]) => [lng, lat])];
-    } else {
+    } else if (!parentWard) {
       payload.bounds = bbox;
     }
 
     setSubmitting(true);
     try {
+      const { data } = editingId
+        ? await client.patch(`/authorities/${editingId}`, payload)
+        : await client.post('/authorities', payload);
       if (editingId) {
-        await client.patch(`/authorities/${editingId}`, payload);
         showToast('Municipal ward updated.', 'success');
       } else {
-        await client.post('/authorities', payload);
-        showToast('New municipal ward created.', 'success');
+        showToast(parentWard ? t('staff.departmentCreated') : 'New municipal ward created.', 'success');
       }
-      resetForm();
+      setSelectedId(data.authority?.wardId || data.authority?._id || selectedId);
+      setWardQuery('');
+      closeForm();
       await fetchAuthorities();
     } catch (err) {
       showToast(err.response?.data?.message || 'Failed to save municipal zone.', 'error');
@@ -187,8 +230,7 @@ export default function AuthoritiesPage() {
     try {
       await client.delete(`/authorities/${auth._id}`);
       if (editingId === auth._id) resetForm();
-      if (selectedId === auth._id) setSelectedId(null);
-      setAuthorities((prev) => prev.filter((a) => a._id !== auth._id));
+      await fetchAuthorities();
       showToast('Ward zone removed.', 'success');
     } catch (err) {
       showToast(err.response?.data?.message || 'Delete failed.', 'error');
@@ -209,7 +251,6 @@ export default function AuthoritiesPage() {
       });
       if (controller.signal.aborted) return;
       setRouteTest({ ...res.data, lat, lng, category: testCategory });
-      if (res.data.authority) setSelectedId(res.data.authority._id);
     } catch (err) {
       if (!controller.signal.aborted) showToast(err.response?.data?.message || 'Lookup failed', 'error');
     } finally {
@@ -218,6 +259,25 @@ export default function AuthoritiesPage() {
   };
   const handleLocateTest = (e) => { e.preventDefault(); void locate(testLat, testLng); };
   const locateResult = routeTest?.category === testCategory && routeTest.lat === testLat && routeTest.lng === testLng ? routeTest : null;
+  const testedWards = locateResult?.routing?.matchingWards || [];
+
+  const closeTest = () => {
+    routeTestRequest.current?.abort();
+    setTestingRoute(false);
+    setTestPick(false);
+    setTestLat('');
+    setTestLng('');
+    setRouteTest(null);
+    setMode('browse');
+    requestAnimationFrame(() => wardActionRef.current?.focus());
+  };
+
+  const selectTestPoint = (lat, lng) => {
+    setTestLat(lat);
+    setTestLng(lng);
+    setTestPick(false);
+    void locate(lat, lng);
+  };
 
   const focusPolygon = useMemo(() => {
     if (!selectedId) return null;
@@ -240,91 +300,92 @@ export default function AuthoritiesPage() {
   }
 
   return (
-    <div className="flex h-full flex-col overflow-y-auto lg:flex-row lg:overflow-hidden">
-      <aside className="w-full shrink-0 space-y-4 border-b border-[#dce4f2] bg-white p-4 lg:w-[400px] lg:overflow-y-auto lg:border-r lg:border-b-0">
+    <div className="atlas-wards flex h-full flex-col overflow-y-auto lg:flex-row lg:overflow-hidden">
+      <aside className="atlas-wards-sidebar w-full shrink-0 space-y-4 border-b bg-white p-4 lg:overflow-y-auto lg:border-r lg:border-b-0">
         <h1 className="civic-page-heading">{t('staff.teams')}</h1>
         <p className="civic-subtitle text-sm">{t('staff.wardIntro')}</p>
-        <form
+        {loadFailed && <p role="alert" className="rounded-xl bg-rose-50 p-3 text-sm text-rose-800">
+          {t('staff.teamsLoadError')}{' '}<button className="font-semibold underline" type="button" onClick={fetchAuthorities}>{t('myReports.retry')}</button>
+        </p>}
+        {(editing || mode === 'add') && <form
+          id="ward-setup-form"
+          ref={formRef}
+          tabIndex={-1}
           onSubmit={handleSave}
-          className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3"
+          className="atlas-ward-card space-y-3"
         >
           <div className="flex items-center justify-between">
-            <h2 className="text-xs font-extrabold uppercase tracking-wider text-[#0B1F3A] flex items-center gap-1.5">
-              <Plus className="w-3.5 h-3.5 text-[#0F766E]" />
-              <span>{editingId ? 'Edit Municipal Ward' : 'Create Municipal Ward'}</span>
+            <h2 className="flex items-center gap-2 text-base font-bold">
+              <span>{parentWard ? t('staff.addDepartment') : editingId ? t('staff.editBoundary') : t('staff.createWard')}</span>
             </h2>
-            {editingId && (
-              <button
-                type="button"
-                onClick={resetForm}
-                className="text-[11px] font-bold text-rose-600 hover:underline cursor-pointer"
-              >
-                Cancel
-              </button>
-            )}
+            <button type="button" onClick={closeForm} disabled={submitting} className="civic-button civic-button--secondary">{t('common.cancel')}</button>
           </div>
 
-          <div>
-            <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block mb-1">
-              Ward / Zone Name
+          {parentWard ? <p className="text-sm text-slate-600">{t('staff.sharedWard', { ward: parentWard.name })}</p> : <div>
+            <label htmlFor="coverage-name" className="mb-1 block text-sm font-semibold">
+              {t('staff.wardName')}
             </label>
             <input
               type="text"
+              id="coverage-name"
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="e.g. Vasai-Virar Ward C (West)"
+              placeholder={t('staff.wardNameExample')}
               className="w-full bg-white border border-slate-200 rounded-lg px-3 py-2 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-[#0B1F3A]"
               required
             />
-          </div>
+          </div>}
 
           <div>
-            <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block mb-1">
-              Department
+            <label htmlFor="coverage-department" className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block mb-1">
+              {parentWard ? t('staff.department') : t('staff.firstDepartment')}
             </label>
             <select
+              id="coverage-department"
               value={department}
               onChange={(e) => setDepartment(e.target.value)}
               className="w-full bg-white border border-slate-200 rounded-lg px-3 py-2 text-xs font-bold text-slate-700 focus:outline-none focus:ring-2 focus:ring-[#0B1F3A]"
             >
-              {DEPARTMENTS.map((d) => (
+              {(parentWard ? availableDepartments(parentWard) : departments).map((d) => (
                 <option key={d} value={d}>
-                  {d}
+                  {getDepartmentLabel(d)}
                 </option>
               ))}
             </select>
           </div>
 
-          <div>
+          {!parentWard && <><div>
             <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block mb-1">
-              Boundary Input Mode
+              {t('staff.boundaryInput')}
             </label>
             <div className="grid grid-cols-2 gap-1 bg-slate-200/70 p-1 rounded-lg">
               <button
                 type="button"
+                aria-pressed={inputMode === 'draw'}
                 onClick={() => setInputMode('draw')}
                 className={`py-1.5 rounded-md text-[11px] font-bold transition cursor-pointer ${
                   inputMode === 'draw' ? 'bg-white text-[#0B1F3A] shadow-xs' : 'text-slate-600'
                 }`}
               >
-                Click Map to Draw
+                {t('staff.drawOnMap')}
               </button>
               <button
                 type="button"
+                aria-pressed={inputMode === 'bbox'}
                 onClick={() => setInputMode('bbox')}
                 className={`py-1.5 rounded-md text-[11px] font-bold transition cursor-pointer ${
                   inputMode === 'bbox' ? 'bg-white text-[#0B1F3A] shadow-xs' : 'text-slate-600'
                 }`}
               >
-                Lat / Lng Box
+                {t('staff.rectangle')}
               </button>
             </div>
           </div>
 
           {inputMode === 'draw' ? (
             <div className="bg-white border border-slate-200 rounded-lg p-3 space-y-2">
-              <p className="text-[11px] text-slate-600">
-                Click points on the map to outline this ward ({drawPoints.length} points, min 3).
+              <p className="text-sm text-slate-600" aria-live="polite">
+                {t('staff.boundaryPoints', { count: drawPoints.length })}
               </p>
               <div className="flex gap-2">
                 <button
@@ -344,6 +405,9 @@ export default function AuthoritiesPage() {
                   <X className="w-3 h-3" /> Clear
                 </button>
               </div>
+              <button type="button" onClick={() => mapRef.current?.scrollIntoView({ block: 'start' })} className="civic-button civic-button--secondary lg:hidden">
+                <MapPin size={16} aria-hidden="true" /> {t('staff.goToMap')}
+              </button>
             </div>
           ) : (
             <div className="grid grid-cols-2 gap-2">
@@ -384,142 +448,128 @@ export default function AuthoritiesPage() {
                 required
               />
             </div>
-          )}
+          )}</>}
 
           <button
             type="submit"
-            disabled={submitting}
-            className="w-full bg-[#0B1F3A] hover:bg-[#132E53] text-white text-xs font-bold py-2.5 rounded-lg transition disabled:opacity-50 cursor-pointer"
+            disabled={submitting || !department || (editing && inputMode === 'draw' && drawPoints.length < 3)}
+            className="civic-button civic-button--primary w-full justify-center"
           >
             {submitting
-              ? 'Saving Zone...'
+              ? t('staff.savingWard')
+              : parentWard
+              ? t('staff.addDepartment')
               : editingId
-              ? 'Save Zone Changes'
-              : 'Create Municipal Zone'}
+              ? t('staff.saveWard')
+              : t('staff.createWard')}
           </button>
-        </form>
+        </form>}
 
-        <div>
-          <h3 className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 mb-2">
-            Configured Zones ({authorities.length})
-          </h3>
-          {loading ? (
-            <SkeletonList count={4} heightClass="h-16" />
-          ) : authorities.length === 0 ? (
-            <p className="text-xs text-slate-400">{t('staff.wardEmpty')}</p>
-          ) : (
-            <div className="space-y-2">
-              {authorities.map((auth) => {
-                const isSelected = selectedId === auth._id;
-                const color = DEPT_COLORS[auth.department] || '#64748b';
-                return (
-                  <div
-                    key={auth._id}
-                    onClick={() => setSelectedId(auth._id)}
-                    className={`p-3 rounded-xl border cursor-pointer transition ${
-                      isSelected
-                        ? 'border-[#0B1F3A] bg-blue-50/40 ring-1 ring-[#0B1F3A]/20'
-                        : 'border-slate-200 bg-white hover:border-slate-300'
-                    }`}
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <p className="text-xs font-bold text-[#0B1F3A] truncate">{auth.name}</p>
-                        <div className="flex items-center gap-2 mt-1.5">
-                          <span
-                            className="text-[10px] font-bold px-2 py-0.5 rounded text-white"
-                            style={{ backgroundColor: color }}
-                          >
-                            {auth.department}
-                          </span>
-                          <span className="text-[11px] font-semibold text-slate-500 tabular-nums">
-                            {auth.reportCount || 0} tickets
-                          </span>
-                        </div>
+        {!editing && mode !== 'add' && <>
+          <div className="flex flex-wrap items-center gap-2">
+            <button ref={wardActionRef} type="button" className="civic-button civic-button--primary" disabled={testing || loading || loadFailed}
+              onClick={() => { resetForm(); setMode('edit'); }}>
+              <Plus size={16} aria-hidden="true" /> {t('staff.createWard')}
+            </button>
+            <button type="button" className="civic-button civic-button--secondary" aria-pressed={testing}
+              onClick={() => testing ? closeTest() : setMode('test')}>
+              <Compass size={16} aria-hidden="true" /> {testing ? t('staff.closeTest') : t('staff.testRouting')}
+            </button>
+          </div>
+          {!testing && <>
+            <section aria-label={t('staff.wardList')} className="space-y-2">
+              <label className="block text-sm font-bold" htmlFor="ward-list-search">{t('staff.wardList')}</label>
+              <input id="ward-list-search" type="search" className="atlas-ward-input" value={wardQuery} onChange={(event) => setWardQuery(event.target.value)} placeholder={t('staff.findWard')} />
+              {loading ? <SkeletonList count={3} heightClass="h-10" /> : !loadFailed && (
+                wards.length === 0 ? <p className="text-sm text-slate-600">{t('staff.wardEmpty')}</p>
+                : visibleWards.length === 0 ? <p role="status" className="text-sm text-slate-600">{t('staff.noWardMatch')}</p>
+                : <ul className="atlas-ward-list">
+                  {visibleWards.map((ward) => <li key={ward._id}>
+                    <button type="button" aria-pressed={selectedId === ward._id} onClick={() => setSelectedId(ward._id)}>
+                      <MapPin size={15} aria-hidden="true" /> <span>{ward.name}</span>
+                    </button>
+                  </li>)}
+                </ul>
+              )}
+            </section>
+            {selectedWard && !loadFailed && <section className="atlas-ward-card space-y-3" aria-labelledby="selected-ward-heading">
+              <div className="space-y-2">
+                <h2 id="selected-ward-heading" className="break-words text-lg font-bold">{selectedWard.name}</h2>
+                <div className="flex flex-wrap gap-2">
+                  <button type="button" className="civic-button civic-button--secondary" onClick={() => startEdit(selectedWard)}>
+                    <Pencil size={14} aria-hidden="true" /> {t('staff.editBoundary')}
+                  </button>
+                  {availableDepartments(selectedWard).length > 0 && <button type="button" className="civic-button civic-button--secondary" onClick={() => startTeam(selectedWard)}>
+                    <Plus size={14} aria-hidden="true" /> {t('staff.addDepartment')}
+                  </button>}
+                </div>
+              </div>
+              <div className="space-y-2">
+                <h3 className="text-sm font-bold">{t('staff.wardDepartments')}</h3>
+                {wardTeams.map((team) => (
+                  <article key={team._id} aria-label={`${selectedWard.name} · ${getDepartmentLabel(team.department)}`} className="atlas-team-card">
+                    <div className="min-w-0 space-y-1">
+                      <h4 className="break-words text-sm font-bold">{getDepartmentLabel(team.department)}</h4>
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-600">
+                        {Number.isInteger(team.activeOfficers) && <span className={team.activeOfficers === 0 ? 'atlas-staff-gap' : ''}>
+                          {t(team.activeOfficers === 0 ? 'staff.noOfficersAssigned' : team.activeOfficers === 1 ? 'staff.officerOne' : 'staff.officerMany', { count: team.activeOfficers })}
+                        </span>}
+                        {Number.isInteger(team.openReportCount) && <span>{t(team.openReportCount === 1 ? 'staff.openReportOne' : 'staff.openReportMany', { count: team.openReportCount })}</span>}
                       </div>
-                      <div className="flex items-center gap-1 shrink-0">
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            startEdit(auth);
-                          }}
-                          title="Edit zone"
-                          className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 cursor-pointer"
-                        >
-                          <Pencil className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleDelete(auth);
-                          }}
-                          title="Delete zone"
-                          className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
+                      <Link className="inline-flex min-h-9 items-center text-sm font-semibold text-teal-800 underline"
+                        to={`/admin/super/users?team=${encodeURIComponent(team._id)}`}>{t('staff.assignOfficers')}</Link>
                     </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
+                    <button type="button" aria-label={t(team.wardId ? 'staff.removeDepartment' : 'staff.removeWard')} className="atlas-team-delete" onClick={() => handleDelete(team)}>
+                      <Trash2 size={16} aria-hidden="true" />
+                    </button>
+                  </article>
+                ))}
+              </div>
+              {wardTeams.some(({ activeOfficers }) => activeOfficers === 0) && <Link to="/admin?attention=true" className="inline-flex min-h-9 items-center gap-2 text-sm font-semibold text-teal-800 underline">
+                <AlertTriangle size={15} aria-hidden="true" /> {t('staff.needsAttention')}
+              </Link>}
+            </section>}
+          </>}
+          {testing && <p className="atlas-ward-card text-sm text-slate-600">{t('staff.testHint')}</p>}
+        </>}
       </aside>
 
-      <div className="flex-1 flex flex-col min-w-0 min-h-[360px]">
-        <div className="bg-white border-b border-slate-200 px-5 py-2.5 flex items-center gap-3 flex-wrap justify-between">
-          <div className="flex items-center gap-3 flex-wrap">
-            <span className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-slate-600">
-              <Compass className="w-3.5 h-3.5 text-[#0F766E]" />
-              {t('staff.routeQuestion')}
-            </span>
-            <form onSubmit={handleLocateTest} className="flex flex-wrap items-center gap-2">
-              <input
-                type="number"
-                aria-label="Test latitude"
-                step="any"
-                placeholder="Lat (19.69)"
-                value={testLat}
-                onChange={(e) => setTestLat(e.target.value)}
-                className="bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1 text-xs w-28"
-              />
-              <input
-                type="number"
-                aria-label="Test longitude"
-                step="any"
-                placeholder="Lng (72.76)"
-                value={testLng}
-                onChange={(e) => setTestLng(e.target.value)}
-                className="bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1 text-xs w-28"
-              />
-              <select aria-label={t('staff.problemTest')} value={testCategory} onChange={(event) => setTestCategory(event.target.value)} className="rounded-lg border border-slate-300 px-2 py-1 text-sm">
-                {CATEGORIES.map(({ id }) => <option key={id} value={id}>{getCategoryLabel(id)}</option>)}
-              </select>
-              <button
-                type="submit"
-                disabled={testingRoute}
-                className="bg-[#0F766E] hover:bg-[#0D655E] text-white text-xs font-bold px-3 py-1 rounded-lg transition cursor-pointer disabled:opacity-60"
-              >
-                {testingRoute ? t('staff.checking') : t('staff.checkWard')}
+      <div ref={mapRef} className="atlas-ward-map flex min-w-0 flex-1 flex-col">
+        <div className="atlas-ward-map-tools">
+          {testing && <div className="min-w-0 space-y-2">
+            <h2 className="text-base font-bold">{t('staff.routeQuestion')}</h2>
+            <div className="flex flex-wrap items-end gap-2">
+              <label className="block min-w-0 text-sm font-semibold">
+                {t('staff.problemTest')}
+                <select value={testCategory} onChange={(event) => setTestCategory(event.target.value)} className="atlas-ward-input mt-1">
+                  {CATEGORIES.map(({ id }) => <option key={id} value={id}>{getCategoryLabel(id)}</option>)}
+                </select>
+              </label>
+              <button type="button" disabled={testingRoute} aria-pressed={testPick} onClick={() => setTestPick((value) => !value)} className="civic-button civic-button--primary">
+                <MapPin size={16} aria-hidden="true" /> {t(testPick ? 'staff.choosePoint' : 'staff.pickPoint')}
               </button>
-              <button type="button" aria-pressed={testPick} onClick={() => setTestPick((value) => !value)} className="rounded-lg border border-blue-200 px-2.5 py-1 text-sm font-bold text-blue-800">
-                {testPick ? 'Choose a point on the map' : 'Pick test point'}
-              </button>
-            </form>
-          </div>
-
+              {testLat !== '' && testLng !== '' && <button type="button" disabled={testingRoute} onClick={() => locate(testLat, testLng)} className="civic-button civic-button--secondary">
+                {t('staff.checkAgain')}
+              </button>}
+            </div>
+            <details>
+              <summary className="w-fit cursor-pointer text-sm font-semibold text-teal-900">{t('staff.enterCoordinates')}</summary>
+              <form onSubmit={handleLocateTest} className="mt-2 flex flex-wrap items-center gap-2">
+                <input type="number" aria-label={t('staff.testLatitude')} placeholder={t('staff.testLatitude')}
+                  value={testLat} onChange={(event) => setTestLat(event.target.value)} className="atlas-coordinate-input" required step="any" min="-90" max="90" />
+                <input type="number" aria-label={t('staff.testLongitude')} placeholder={t('staff.testLongitude')}
+                  value={testLng} onChange={(event) => setTestLng(event.target.value)} className="atlas-coordinate-input" required step="any" min="-180" max="180" />
+                <button type="submit" disabled={testingRoute} className="civic-button civic-button--secondary">{t('staff.checkWard')}</button>
+              </form>
+            </details>
+          </div>}
+          {editing && inputMode === 'draw' && <p className="text-sm font-semibold" aria-live="polite">{t('staff.boundaryPoints', { count: drawPoints.length })}</p>}
           <div className="w-full max-w-sm">
-            <LocationSearch label={t('staff.wardSearch')} onSelect={(result) => {
-              setSearchFly({ lat: result.lat, lng: result.lng, zoom: 14 });
-            }} />
+            <LocationSearch label={t('staff.wardSearch')} onSelect={(result) => setSearchFly({ lat: result.lat, lng: result.lng })} />
           </div>
         </div>
-
-        {locateResult && (
+        {testing && testingRoute && <p role="status" className="px-4 py-2 text-sm">{t('staff.checking')}</p>}
+        {testing && locateResult && (
           <div role="status" className="flex items-start gap-2 border-b border-slate-200 bg-slate-50 px-4 py-2.5 text-sm text-slate-700">
             {locateResult.authority ? (
               <>
@@ -529,8 +579,11 @@ export default function AuthoritiesPage() {
                   {locateResult.routing?.reason === 'general_fallback' && (
                     <p>{t('staff.generalTeam', { dept: getDepartmentLabel(locateResult.routing.department) })}</p>
                   )}
+                  {locateResult.routing?.reason === 'department_fallback' && (
+                    <p>{t('staff.coveringTeam', { dept: getDepartmentLabel(locateResult.routing.department) })}</p>
+                  )}
                   {locateResult.routing?.activeOfficers === 0 ? (
-                    <p className="text-amber-900">{t('staff.noStaff')} <Link to="/admin/super/users" className="font-bold underline">{t('staff.assign')}</Link></p>
+                    <p className="text-amber-900">{t('staff.noStaff')} <Link to={`/admin/super/users?team=${encodeURIComponent(locateResult.authority._id)}`} className="font-bold underline">{t('staff.assign')}</Link></p>
                   ) : Number.isInteger(locateResult.routing?.activeOfficers) && (
                     <p>{t(locateResult.routing.activeOfficers === 1 ? 'staff.officerOne' : 'staff.officerMany', { count: locateResult.routing.activeOfficers })}</p>
                   )}
@@ -550,7 +603,11 @@ export default function AuthoritiesPage() {
           </div>
         )}
 
-        <div className="flex-1 relative">
+        {testing && testedWards.length > 1 && <p className="atlas-overlap-warning" role="status">
+          <AlertTriangle size={16} aria-hidden="true" /> {t('staff.overlapWarning', { wards: testedWards.map(({ name }) => name).join(', ') })}
+        </p>}
+
+        <div className="atlas-ward-canvas relative flex-1">
           <MapContainer
             center={demoMode ? [18.5204, 73.8567] : [19.4, 72.85]}
             zoom={10}
@@ -569,19 +626,20 @@ export default function AuthoritiesPage() {
             <MapController
               focusPolygon={focusPolygon}
               searchFly={searchFly}
-              drawMode={inputMode === 'draw'}
+              drawMode={editing && inputMode === 'draw'}
               onAddPoint={(pt) => setDrawPoints((prev) => [...prev, pt])}
-              onTestPoint={testPick ? ([lat, lng]) => { setTestLat(lat); setTestLng(lng); setTestPick(false); void locate(lat, lng); } : undefined}
+              onTestPoint={testing && testPick ? ([lat, lng]) => selectTestPoint(lat, lng) : undefined}
             />
-            {authorities.map((auth) => {
+            {wards.map((auth) => {
               const positions = geoJsonToLatLngs(auth.boundary);
               if (positions.length < 3) return null;
-              const color = DEPT_COLORS[auth.department] || '#64748b';
+              const color = departmentColors[auth.department] || '#64748b';
               const isSelected = selectedId === auth._id;
               return (
                 <Polygon
                   key={auth._id}
                   positions={positions}
+                  interactive={mode === 'browse'}
                   pathOptions={{
                     color,
                     weight: isSelected ? 4 : 2,
@@ -590,7 +648,7 @@ export default function AuthoritiesPage() {
                   }}
                   eventHandlers={{
                     click: () => {
-                      if (inputMode !== 'draw') setSelectedId(auth._id);
+                      if (mode === 'browse') setSelectedId(auth._id);
                     },
                   }}
                 >
@@ -604,25 +662,31 @@ export default function AuthoritiesPage() {
                 </Polygon>
               );
             })}
-            {inputMode === 'draw' && drawPoints.length >= 2 && (
+            {testing && locateResult && <CircleMarker center={[Number(testLat), Number(testLng)]} radius={7} interactive={false} pathOptions={{ color: '#fff', fillColor: '#7c4a10', fillOpacity: 1, weight: 2 }} />}
+            {editing && inputMode === 'draw' && drawPoints.length >= 2 && (
               <Polyline
                 positions={
                   drawPoints.length >= 3 ? [...drawPoints, drawPoints[0]] : drawPoints
                 }
+                interactive={false}
                 pathOptions={{ color: '#0B1F3A', weight: 3, dashArray: '6 6' }}
               />
             )}
-            {inputMode === 'draw' &&
+            {editing && inputMode === 'draw' &&
               drawPoints.map((pt, idx) => (
                 <CircleMarker
                   key={idx}
                   center={pt}
                   radius={5}
+                  interactive={false}
                   pathOptions={{ color: '#0B1F3A', fillColor: '#F59E0B', fillOpacity: 1 }}
                 />
               ))}
           </MapContainer>
         </div>
+        {editing && inputMode === 'draw' && <button type="submit" form="ward-setup-form" disabled={submitting || drawPoints.length < 3} className="civic-button civic-button--primary m-3 justify-center lg:hidden">
+          {t(submitting ? 'staff.savingWard' : editingId ? 'staff.saveWard' : 'staff.createWard')}
+        </button>}
       </div>
     </div>
   );

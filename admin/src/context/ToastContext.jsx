@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useCallback } from 'react';
+import React, { createContext, useContext, useState, useCallback, useEffect, useRef } from 'react';
 import { CheckCircle2, AlertCircle, Info, X } from 'lucide-react';
 
 const ToastContext = createContext(null);
@@ -6,6 +6,18 @@ const ToastContext = createContext(null);
 export function ToastProvider({ children }) {
   const [toasts, setToasts] = useState([]);
   const [confirmState, setConfirmState] = useState(null);
+  const confirmDialog = useRef(null);
+
+  useEffect(() => {
+    if (!confirmState) return;
+    const dialog = confirmDialog.current;
+    const trigger = document.activeElement;
+    dialog.showModal();
+    return () => {
+      if (dialog.open) dialog.close();
+      if (trigger?.isConnected) trigger.focus();
+    };
+  }, [confirmState]);
 
   const dismissToast = useCallback((id) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -72,14 +84,17 @@ export function ToastProvider({ children }) {
 
       {/* Styled Confirmation Dialog */}
       {confirmState && (
-        <div className="fixed inset-0 z-[9500] bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-md w-full p-5 space-y-4">
+        <dialog ref={confirmDialog} aria-labelledby="confirm-dialog-title" aria-describedby="confirm-dialog-message"
+          onCancel={(event) => { event.preventDefault(); confirmState.onResolve(false); }}
+          className="m-auto w-[calc(100%-2rem)] max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl backdrop:bg-slate-950/60 backdrop:backdrop-blur-xs">
+          <div className="space-y-4">
             <div>
-              <h3 className="text-sm font-extrabold text-[#0B1F3A]">{confirmState.title}</h3>
-              <p className="text-xs text-slate-600 mt-1.5 leading-relaxed">{confirmState.message}</p>
+              <h3 id="confirm-dialog-title" className="text-sm font-extrabold text-[#0B1F3A]">{confirmState.title}</h3>
+              <p id="confirm-dialog-message" className="text-xs text-slate-600 mt-1.5 leading-relaxed">{confirmState.message}</p>
             </div>
             <div className="flex items-center justify-end gap-2 pt-2">
               <button
+                autoFocus
                 type="button"
                 onClick={() => confirmState.onResolve(false)}
                 className="px-3.5 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 cursor-pointer"
@@ -99,7 +114,7 @@ export function ToastProvider({ children }) {
               </button>
             </div>
           </div>
-        </div>
+        </dialog>
       )}
     </ToastContext.Provider>
   );

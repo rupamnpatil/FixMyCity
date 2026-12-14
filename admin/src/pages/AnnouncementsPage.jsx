@@ -6,6 +6,7 @@ import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import useSocket from '../hooks/useSocket';
 import SkeletonList from '../components/SkeletonList';
+import { residenceLabels } from '../i18n/residence';
 
 const PRIORITIES = [
   { id: 'normal', label: 'Standard Notice', color: '#1D4ED8', bg: '#DBEAFE' },
@@ -16,7 +17,7 @@ const PRIORITIES = [
 const TEMPLATES = [
   {
     title: 'Monsoon Heavy Rainfall & High Tide Advisory',
-    body: 'Continuous heavy rainfall expected across Palghar and Mumbai Metropolitan Region. Citizens advised to avoid waterlogged low-lying areas and report open drains or fallen branches.',
+    body: 'Heavy rainfall is expected in the affected wards. Avoid waterlogged areas and report open drains or fallen branches.',
     priority: 'urgent',
   },
   {
@@ -32,7 +33,7 @@ const TEMPLATES = [
 ];
 
 export default function AnnouncementsPage() {
-  const { t, locale } = useLanguage();
+  const { lang, t, locale } = useLanguage();
   const { user } = useAuth();
   const { showToast, confirm } = useToast();
   const userWardId = user?.authorityId?._id || user?.authorityId || '';
@@ -78,21 +79,24 @@ export default function AnnouncementsPage() {
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (!title.trim() || !body.trim()) return;
+    if (!isWardOfficer && !authorityId) return;
+    const citywide = !isWardOfficer && authorityId === 'citywide';
     setSubmitting(true);
     try {
       await client.post('/announcements', {
         title: title.trim(),
         body: body.trim(),
         priority,
-        authorityId: isWardOfficer ? userWardId : authorityId || null,
-        expiresAt: expiresAt || null,
+        authorityId: citywide ? null : isWardOfficer ? userWardId : authorityId,
+        sendCitywideEmail: citywide,
+        expiresAt: expiresAt ? new Date(expiresAt).toISOString() : null,
       });
       setTitle('');
       setBody('');
       setPriority('normal');
       if (!isWardOfficer) setAuthorityId('');
       setExpiresAt('');
-      showToast('Advisory published to citizen mobile devices.', 'success');
+      showToast('Advisory published.', 'success');
       fetchAnnouncements();
     } catch (err) {
       showToast(err.response?.data?.message || 'Failed to broadcast advisory', 'error');
@@ -189,22 +193,28 @@ export default function AnnouncementsPage() {
             </div>
 
             <div>
-              <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">
+              <label htmlFor="advisory-area" className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">
                 Target Jurisdiction / Ward
               </label>
               <select
+                id="advisory-area"
                 value={isWardOfficer ? userWardId : authorityId}
                 onChange={(e) => setAuthorityId(e.target.value)}
                 disabled={isWardOfficer}
+                required={!isWardOfficer}
                 className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs font-bold focus:outline-none focus:ring-2 focus:ring-[#0B1F3A] disabled:opacity-70"
               >
-                {!isWardOfficer && <option value="">All City Wards (City-Wide)</option>}
+                {!isWardOfficer && <>
+                  <option value="" disabled>{residenceLabels[lang].selectArea}</option>
+                  <option value="citywide">All City Wards (City-Wide)</option>
+                </>}
                 {authorities.map((auth) => (
                   <option key={auth._id} value={auth._id}>
                     {auth.name} — {auth.department}
                   </option>
                 ))}
               </select>
+              <p className="mt-2 text-xs text-slate-600">{residenceLabels[lang].adminHint}</p>
             </div>
 
             <div className="grid grid-cols-2 gap-3">
@@ -239,7 +249,7 @@ export default function AnnouncementsPage() {
 
             <button
               type="submit"
-              disabled={submitting}
+              disabled={submitting || (!isWardOfficer && !authorityId)}
               className="w-full bg-[#0B1F3A] hover:bg-[#132E53] disabled:opacity-50 text-white font-bold py-2.5 rounded-lg text-xs uppercase tracking-wider transition flex items-center justify-center gap-2 cursor-pointer"
             >
               <Send className="w-3.5 h-3.5" />

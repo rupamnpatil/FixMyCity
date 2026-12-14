@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useMemo } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   Users,
   ShieldCheck,
@@ -25,17 +26,27 @@ export default function UsersPage() {
   const [users, setUsers] = useState([]);
   const [authorities, setAuthorities] = useState([]);
   const [loading, setLoading] = useState(true);
-  const { t } = useLanguage();
+  const { t, getDepartmentLabel } = useLanguage();
+  const [params] = useSearchParams();
+  const requestedTeam = params.get('team') || '';
   const [search, setSearch] = useState('');
   const [roleFilter, setRoleFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
 
-  const [showOfficerForm, setShowOfficerForm] = useState(false);
+  const [showOfficerForm, setShowOfficerForm] = useState(Boolean(requestedTeam));
   const [officerName, setOfficerName] = useState('');
   const [officerEmail, setOfficerEmail] = useState('');
   const [officerPassword, setOfficerPassword] = useState('');
-  const [officerAuthorityId, setOfficerAuthorityId] = useState('');
+  const [officerAuthorityId, setOfficerAuthorityId] = useState(requestedTeam);
   const [creating, setCreating] = useState(false);
+
+  const teamOptions = authorities.filter((entry) => !entry.wardId).map((ward) => (
+    <optgroup key={ward._id} label={ward.name}>
+      {[ward, ...authorities.filter((team) => team.wardId === ward._id)].map((team) => (
+        <option key={team._id} value={team._id}>{ward.name} · {getDepartmentLabel(team.department)}</option>
+      ))}
+    </optgroup>
+  ));
 
   const fetchData = async () => {
     try {
@@ -87,6 +98,7 @@ export default function UsersPage() {
 
   const handleCreateOfficer = async (e) => {
     e.preventDefault();
+    if (officerAuthorityId !== 'citywide' && !authorities.some(({ _id }) => _id === officerAuthorityId)) return;
     setCreating(true);
     try {
       const res = await client.post('/users/admin', {
@@ -141,7 +153,7 @@ export default function UsersPage() {
       setUsers((prev) =>
         prev.map((u) => (u._id === targetUser._id ? { ...u, ...res.data.user } : u))
       );
-      showToast('Officer ward scope updated.', 'success');
+      showToast(t('staff.departmentAssigned'), 'success');
     } catch (err) {
       showToast(err.response?.data?.message || 'Failed to assign ward.', 'error');
     }
@@ -240,18 +252,14 @@ export default function UsersPage() {
                 onChange={(e) => setOfficerAuthorityId(e.target.value)}
                 className="bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs font-bold text-slate-700"
               >
-                <option value="" disabled>{t('staff.selectWard')}</option>
-                {authorities.map((a) => (
-                  <option key={a._id} value={a._id}>
-                    {a.name} ({a.department})
-                  </option>
-                ))}
+                <option value="" disabled>{t('staff.selectDepartmentTeam')}</option>
+                {teamOptions}
                 <option value="citywide">{t('staff.citywide')}</option>
               </select>
             </div>
             <button
               type="submit"
-              disabled={creating}
+              disabled={creating || (!authorities.some(({ _id }) => _id === officerAuthorityId) && officerAuthorityId !== 'citywide')}
               className="bg-[#0F766E] hover:bg-[#0D655E] text-white text-xs font-bold px-5 py-2 rounded-lg transition disabled:opacity-50 cursor-pointer"
             >
               {creating ? 'Creating Officer...' : 'Create Officer Login'}
@@ -340,16 +348,13 @@ export default function UsersPage() {
                           </span>
                           {u.role === 'admin' && !isSelf && (
                             <select
+                              aria-label={t('staff.selectDepartmentTeam')}
                               value={u.authorityId?._id || ''}
                               onChange={(e) => handleAssignWard(u, e.target.value)}
                               className="mt-1.5 block bg-slate-50 border border-slate-200 rounded px-2 py-1 text-[11px] font-semibold text-slate-700"
                             >
                               <option value="">{t('staff.citywide')}</option>
-                              {authorities.map((a) => (
-                                <option key={a._id} value={a._id}>
-                                  {a.name}
-                                </option>
-                              ))}
+                              {teamOptions}
                             </select>
                           )}
                         </td>

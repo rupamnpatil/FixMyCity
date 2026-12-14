@@ -7,11 +7,13 @@ import { useLanguage } from '../context/LanguageContext';
 import LanguageSelect from '../components/LanguageSelect';
 import { isReportCategory } from '../utils/civicConstants';
 import Turnstile, { turnstileSiteKey } from '../components/Turnstile';
+import ResidenceFields, { emptyResidence } from '../components/ResidenceFields';
+import { residenceLabels } from '../i18n/residence';
 
 export default function SignupPage() {
   const { register } = useAuth();
   const { showToast } = useToast();
-  const { t } = useLanguage();
+  const { lang, t } = useLanguage();
   const navigate = useNavigate();
   const { state, search } = useLocation();
   const category = new URLSearchParams(search).get('category');
@@ -20,6 +22,9 @@ export default function SignupPage() {
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
+  const [addResidence, setAddResidence] = useState(false);
+  const [residenceReady, setResidenceReady] = useState(false);
+  const [residence, setResidence] = useState(emptyResidence);
   const [password, setPassword] = useState('');
   const [confirmPass, setConfirmPass] = useState('');
   const [error, setError] = useState('');
@@ -37,6 +42,7 @@ export default function SignupPage() {
     if (password !== confirmPass) {
       return setError(t('authUI.noMatch'));
     }
+    if (addResidence && !residenceReady) return setError(residenceLabels[lang].signupHold);
     if (turnstileSiteKey && !turnstileToken) return setError(t('authUI.human'));
     setLoading(true);
     try {
@@ -46,6 +52,7 @@ export default function SignupPage() {
         phone: phone.trim(),
         password,
         cfTurnstileToken: turnstileToken || undefined,
+        ...(addResidence ? { residence } : {}),
       });
       showToast(t('authUI.accountCreated'), 'success');
       navigate('/verify-otp', { replace: true, state: nextState });
@@ -159,10 +166,20 @@ export default function SignupPage() {
             </div>
           )}
 
+          <div className="space-y-3 rounded-xl border border-slate-200 p-3">
+            <label className="flex items-center gap-2 text-sm font-semibold">
+              <input type="checkbox" checked={addResidence} onChange={(event) => {
+                setAddResidence(event.target.checked);
+                setResidenceReady(false);
+              }} />
+              {residenceLabels[lang].add}
+            </label>
+            {addResidence && <ResidenceFields value={residence} onChange={setResidence} disabled={loading} onReady={setResidenceReady} />}
+          </div>
           <Turnstile key={widgetKey} onToken={setTurnstileToken} />
           <button
             type="submit"
-            disabled={loading || Boolean(turnstileSiteKey && !turnstileToken)}
+            disabled={loading || (addResidence && !residenceReady) || Boolean(turnstileSiteKey && !turnstileToken)}
             className="civic-button civic-button--primary w-full disabled:opacity-50"
           >
             <UserPlus className="w-4 h-4" />

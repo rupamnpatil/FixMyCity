@@ -10,7 +10,7 @@ const hasResend = () => Boolean(process.env.RESEND_API_KEY && process.env.EMAIL_
 const hasSmtp = () => Boolean(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS);
 const isEmailGatewayConfigured = () => hasResend() || hasSmtp();
 
-const sendEmailMessage = async ({ to, subject, text, html }) => {
+const sendEmailMessage = async ({ to, subject, text, html, idempotencyKey }) => {
   const fromAddress =
     process.env.EMAIL_FROM || process.env.SMTP_USER;
 
@@ -23,6 +23,7 @@ const sendEmailMessage = async ({ to, subject, text, html }) => {
         headers: {
           Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
           'Content-Type': 'application/json',
+          ...(idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {}),
         },
         body: JSON.stringify({
           from: fromAddress,
@@ -42,7 +43,8 @@ const sendEmailMessage = async ({ to, subject, text, html }) => {
   }
 
   // 2. Nodemailer SMTP
-  if (hasSmtp()) {
+  // A timed-out Resend request may have been accepted. Keep retries on the same provider for keyed emails.
+  if (hasSmtp() && !(idempotencyKey && hasResend())) {
     try {
       const port = parseInt(process.env.SMTP_PORT, 10) || 587;
       const transporter = nodemailer.createTransport({
@@ -79,6 +81,32 @@ const sendEmailMessage = async ({ to, subject, text, html }) => {
 };
 
 exports.isEmailGatewayConfigured = isEmailGatewayConfigured;
+
+exports.sendAnnouncementEmail = ({ to, notice, recipientId }) => {
+  const portal = (process.env.CLIENT_URL || '').split(',').map((value) => value.trim())
+    .find((value) => /^https:\/\/[^/\s]+\/?$/i.test(value))?.replace(/\/$/, '');
+  const area = notice.emailDelivery.wardName || 'Citywide';
+  const title = notice.title.replace(/[\r\n\u2028\u2029]+/g, ' ');
+  const priority = notice.priority === 'urgent' ? 'Urgent alert' : 'Local alert';
+  const expiry = notice.expiresAt && new Intl.DateTimeFormat('en-IN', {
+    dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Kolkata',
+  }).format(notice.expiresAt);
+
+  return sendEmailMessage({
+    to,
+    subject: `FixMyCity ${priority}: ${title}`,
+    text: [
+      `${priority} for ${area}`,
+      notice.title,
+      notice.body,
+      ...(expiry ? [`Expires ${expiry} IST`] : []),
+      portal ? `See alerts: ${portal}/app/alerts` : '',
+      'You received this email because you signed up for local alerts in FixMyCity.',
+      portal ? `Change or turn off email alerts: ${portal}/app/profile#residence` : 'Manage email alerts in your FixMyCity profile.',
+    ].filter(Boolean).join('\n\n'),
+    idempotencyKey: `announcement/${notice._id}/${recipientId}`,
+  });
+};
 
 exports.sendEmailOtp = async (email, otp, name = 'Citizen', purpose = 'verification') => {
   const isReset = purpose === 'password_reset';

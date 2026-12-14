@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 const bcrypt = require('bcryptjs');
 const User = require('../models/User');
+const { readResidence } = require('../services/residenceService');
 const Report = require('../models/Report');
 const Notification = require('../models/Notification');
 const Authority = require('../models/Authority');
@@ -88,6 +89,24 @@ exports.getUserById = async (req, res) => {
   const user = await User.findById(req.params.id).select('name points badges createdAt');
   if (!user) return res.status(404).json({ success: false, message: 'User not found' });
   res.json({ success: true, user });
+};
+
+exports.getMyResidence = async (req, res) => {
+  const user = await User.findOne({ _id: req.user._id, role: 'citizen', isSuspended: { $ne: true } }).select('residence').lean();
+  if (!user) return res.status(404).json({ success: false, message: 'Account not found.' });
+  res.json({ success: true, residence: user.residence ?? null });
+};
+
+exports.updateMyResidence = async (req, res) => {
+  if (req.body?.residence === undefined) return res.status(400).json({ success: false, message: 'Provide or clear your residence address.' });
+  const { value, error } = await readResidence(req.body.residence);
+  if (error) return res.status(400).json({ success: false, message: error });
+  const change = value ? { $set: { residence: value } } : { $unset: { residence: 1 } };
+  const user = await User.findOneAndUpdate(
+    { _id: req.user._id, role: 'citizen', isSuspended: { $ne: true } }, change, { new: true, runValidators: true },
+  ).select('residence').lean();
+  if (!user) return res.status(404).json({ success: false, message: 'Account not found.' });
+  res.json({ success: true, residence: user.residence ?? null });
 };
 
 exports.updateMe = async (req, res) => {
@@ -266,6 +285,10 @@ exports.createOfficer = async (req, res) => {
       .json({ success: false, message: PASSWORD_LENGTH_MESSAGE });
   }
 
+  if (authorityId !== null && (typeof authorityId !== 'string' || !mongoose.isObjectIdOrHexString(authorityId))) {
+    return res.status(400).json({ success: false, message: 'Choose a ward and department team, or explicitly select citywide access.' });
+  }
+
   const normalizedEmail = String(email).trim().toLowerCase();
   const exists = await User.findOne({ email: normalizedEmail });
   if (exists) {
@@ -274,12 +297,9 @@ exports.createOfficer = async (req, res) => {
 
   let validAuthorityId = null;
   if (authorityId) {
-    if (!mongoose.Types.ObjectId.isValid(authorityId)) {
-      return res.status(400).json({ success: false, message: 'Invalid authority ID.' });
-    }
     const authExists = await Authority.findById(authorityId);
     if (!authExists) {
-      return res.status(404).json({ success: false, message: 'Selected ward zone not found.' });
+      return res.status(404).json({ success: false, message: 'Selected ward and department team not found.' });
     }
     validAuthorityId = authorityId;
   }

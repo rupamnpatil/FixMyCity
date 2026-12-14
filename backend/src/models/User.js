@@ -1,6 +1,12 @@
 const mongoose = require('mongoose');
 const bcrypt = require('bcryptjs');
 
+const residenceSchema = new mongoose.Schema({
+  address: { type: String, required: true, trim: true, maxlength: 250 },
+  wardId: { type: mongoose.Schema.Types.ObjectId, ref: 'Authority', default: null },
+  emailAlerts: { type: Boolean, default: false },
+}, { _id: false });
+
 const userSchema = new mongoose.Schema(
   {
     name: { type: String, required: true, trim: true },
@@ -39,12 +45,15 @@ const userSchema = new mongoose.Schema(
       default: null,
     },
     fcmToken: { type: String, default: null },
+    residence: { type: residenceSchema, select: false },
     // Gamification
     points: { type: Number, default: 0, min: 0 },
     badges: { type: [String], default: [] },
   },
   { timestamps: true }
 );
+
+userSchema.index({ 'residence.wardId': 1, 'residence.emailAlerts': 1, role: 1, isEmailVerified: 1, _id: 1 });
 
 userSchema.pre('save', async function () {
   if (!this.isModified('password')) return;

@@ -1,17 +1,5 @@
 const Authority = require('../models/Authority');
-
-const CATEGORY_DEPARTMENT = {
-  pothole: 'Roads',
-  traffic_signal: 'Electrical',
-  streetlight: 'Electrical',
-  sanitation: 'Sanitation',
-  tree: 'Sanitation',
-  water: 'Water',
-  drainage: 'Water',
-  stray_animals: 'General',
-  vandalism: 'General',
-  other: 'General',
-};
+const { CATEGORY_DEPARTMENT, departmentPriority } = require('../utils/departments');
 
 /**
  * Shoelace polygon area on lon/lat coordinates — used as a deterministic
@@ -31,22 +19,34 @@ const computePolygonArea = (rings) => {
 
 /**
  * Find the best matching municipal authority whose boundary contains the given point.
- * A category can use its matching department or a General intake zone.
+ * Keep existing department coverage available until the specialist team is configured.
  * An unrelated department leaves the report for manual routing.
  */
-const resolveAuthorityForLocation = async (lng, lat, category = null) => {
+const resolveAuthorityForLocation = async (lng, lat, category = null, { includeMatchingWards = false } = {}) => {
   const point = { type: 'Point', coordinates: [lng, lat] };
-  const department = category ? (Object.hasOwn(CATEGORY_DEPARTMENT, category) ? CATEGORY_DEPARTMENT[category] : 'General') : null;
+  const priorities = departmentPriority(category);
+  const department = priorities[0] ?? null;
   const matches = await Authority.find({
+    wardId: null,
     boundary: { $geoIntersects: { $geometry: point } },
   }).lean();
 
-  if (!matches?.length) return { authority: null, department, reason: 'outside_coverage' };
+  const diagnostics = includeMatchingWards ? { matchingWards: (matches || []).map(({ _id, name }) => ({ _id, name })) } : {};
+  if (!matches?.length) return { authority: null, department, reason: 'outside_coverage', ...diagnostics };
 
-  const ranked = matches
-    .filter((entry) => !department || entry.department === department || entry.department === 'General')
+  const matchedWards = new Map(matches.map((ward) => [String(ward._id), ward]));
+  const teams = department ? await Authority.find({
+    wardId: { $in: matches.map(({ _id }) => _id) },
+    department: { $in: priorities },
+  }).lean() : [];
+  const ranked = [...matches, ...teams.filter((team) => matchedWards.has(String(team.wardId))).map((team) => ({
+    ...team,
+    boundary: matchedWards.get(String(team.wardId)).boundary,
+    wardName: matchedWards.get(String(team.wardId)).name,
+  }))]
+    .filter((entry) => !department || priorities.includes(entry.department))
     .sort((a, b) => {
-      if (department && a.department !== b.department) return a.department === department ? -1 : 1;
+      if (department && a.department !== b.department) return priorities.indexOf(a.department) - priorities.indexOf(b.department);
       return computePolygonArea(a.boundary?.coordinates) - computePolygonArea(b.boundary?.coordinates)
         || String(a._id).localeCompare(String(b._id));
     });
@@ -54,8 +54,9 @@ const resolveAuthorityForLocation = async (lng, lat, category = null) => {
   const authority = ranked[0] || null;
   const reason = !authority ? 'no_department'
     : !department ? 'location'
-    : authority.department === department ? 'matched_department' : 'general_fallback';
-  return { authority, department, reason };
+    : authority.department === department ? 'matched_department'
+    : authority.department === 'General' ? 'general_fallback' : 'department_fallback';
+  return { authority, department, reason, ...diagnostics };
 };
 
 exports.resolveAuthorityForLocation = resolveAuthorityForLocation;

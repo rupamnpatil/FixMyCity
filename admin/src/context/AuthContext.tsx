@@ -16,7 +16,8 @@ type User = {
   isPhoneVerified: boolean;
   smsVerificationAvailable?: boolean;
 };
-type SignUp = { name: string; email: string; phone?: string; password: string; cfTurnstileToken?: string };
+export type Residence = { address: string; wardId: string | null; emailAlerts: boolean };
+type SignUp = { name: string; email: string; phone?: string; password: string; cfTurnstileToken?: string; residence?: Residence };
 type SignedIn = { token: string; user: User };
 type Auth = {
   user: User | null;
