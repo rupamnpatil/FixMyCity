@@ -1,10 +1,10 @@
-import React, { useCallback, useEffect, useState, useMemo, useRef, useSyncExternalStore } from 'react';
+import React, { useCallback, useEffect, useState, useMemo, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { motion, useReducedMotion } from 'framer-motion';
 import {
   Map as MapIcon,
   Table as TableIcon,
-  Columns,
+  List,
   Download,
   RefreshCw,
   X,
@@ -26,6 +26,8 @@ import {
   ChevronRight,
   Compass,
   Layers3,
+  SlidersHorizontal,
+  Inbox,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
@@ -48,17 +50,7 @@ import {
 } from '../utils/categories';
 
 const PAGE_SIZE = 50;
-const SPLIT_MAP_QUERY = '(min-width: 1024px)';
-
-function subscribeToSplitMap(listener) {
-  const media = window.matchMedia(SPLIT_MAP_QUERY);
-  media.addEventListener('change', listener);
-  return () => media.removeEventListener('change', listener);
-}
-
-function canShowSplitMap() {
-  return window.matchMedia(SPLIT_MAP_QUERY).matches;
-}
+const EMPTY_REPORTS = [];
 
 function keepDialogFocus(event) {
   if (event.key !== 'Tab') return;
@@ -81,13 +73,14 @@ export default function DashboardPage() {
   const isWardOfficer = Boolean(user?.authorityId);
   const needsAttention = !isWardOfficer && searchParams.get('attention') === 'true';
   const reduced = useReducedMotion();
-  const showSplitMap = useSyncExternalStore(subscribeToSplitMap, canShowSplitMap);
 
   const [reports, setReports] = useState([]);
   const [authorities, setAuthorities] = useState([]);
   const [departments, setDepartments] = useState([]);
   const [selected, setSelected] = useState(null);
-  const [viewMode, setViewMode] = useState('split'); // 'split' | 'table' | 'map'
+  const [viewMode, setViewMode] = useState('list');
+  const [mapFiltersOpen, setMapFiltersOpen] = useState(false);
+  const mapMode = viewMode === 'map';
 
   // Pagination & server filters
   const [page, setPage] = useState(1);
@@ -135,9 +128,32 @@ export default function DashboardPage() {
   const realtimeReload = useRef(null);
   const currentQueueKey = useRef(queueKey);
   const filtersControl = useRef(null);
+  const mapFiltersButton = useRef(null);
+  const mapFiltersPanel = useRef(null);
+  const mapFiltersHeading = useRef(null);
   const detailClose = useRef(null);
   const photoClose = useRef(null);
   const drawerOpen = Boolean(selected);
+
+  useEffect(() => {
+    if (!mapFiltersOpen) return;
+    mapFiltersHeading.current?.focus();
+    const dismissOutside = (event) => {
+      if (mapFiltersPanel.current?.contains(event.target) || mapFiltersButton.current?.contains(event.target)) return;
+      setMapFiltersOpen(false);
+    };
+    const dismissWithEscape = (event) => {
+      if (event.key !== 'Escape' || event.target.tagName === 'SELECT') return;
+      setMapFiltersOpen(false);
+      mapFiltersButton.current?.focus();
+    };
+    document.addEventListener('pointerdown', dismissOutside);
+    document.addEventListener('keydown', dismissWithEscape);
+    return () => {
+      document.removeEventListener('pointerdown', dismissOutside);
+      document.removeEventListener('keydown', dismissWithEscape);
+    };
+  }, [mapFiltersOpen]);
 
   useEffect(() => {
     if (!drawerOpen) return;
@@ -504,7 +520,7 @@ export default function DashboardPage() {
       r.priority || 'medium',
       STATUS_LABELS[r.status] || r.status,
       r.description,
-      r.authorityId?.name || 'Unassigned',
+      r.authorityId?.name || r.municipalityId?.name || 'Unassigned',
       r.address || '',
       r.location?.coordinates?.[1] ?? '',
       r.location?.coordinates?.[0] ?? '',
@@ -565,6 +581,18 @@ export default function DashboardPage() {
     setPage(1);
   };
 
+  const changeView = (mode) => {
+    if (viewMode === mode) return;
+    if (filtersControl.current) filtersControl.current.open = false;
+    setMapFiltersOpen(false);
+    setViewMode(mode);
+  };
+
+  const closeMapFilters = () => {
+    setMapFiltersOpen(false);
+    mapFiltersButton.current?.focus();
+  };
+
   const toggleSelectAll = () => {
     setSelectedIds(allTicketsSelected ? [] : filtered.map((report) => report._id));
   };
@@ -582,18 +610,48 @@ export default function DashboardPage() {
   const ownTeam = authorities.find(({ _id }) => _id === user?.authorityId?._id) || user?.authorityId;
   const ownWard = ownTeam?.wardName || ownTeam?.name;
   const departmentName = ownTeam?.department && getDepartmentLabel(ownTeam.department);
-  const scope = isWardOfficer ? [ownWard || t('staff.ward'), departmentName].filter(Boolean).join(' · ') : t('staff.citywide');
+  const officerScope = [ownWard || t('staff.ward'), departmentName].filter(Boolean).join(' · ');
   const matchLabel = matchingCount === null ? '' : t(matchingCount === 1 ? 'staff.matchOne' : 'staff.matchMany', { count: matchingCount.toLocaleString(locale) });
 
   return (
-    <div className="civic-queue atlas-operations flex h-full flex-col">
-      <div className="atlas-desk-heading flex shrink-0 flex-wrap items-center justify-between gap-x-5 gap-y-2">
-        <div>
-          <h1 className="civic-page-heading">{t('nav.operations')}</h1>
-          {!loading && summaryCounts === null && <p role="status" className="mt-1 text-sm text-emerald-50">{t('staff.totalsError')}</p>}
+    <div className="civic-queue atlas-operations flex h-full flex-col" data-view={viewMode}>
+      <div className="atlas-ops-chrome relative z-30 shrink-0">
+      <header className="admin-queue-heading flex shrink-0 flex-wrap items-center justify-between gap-x-5 gap-y-2">
+        <div className="atlas-ops-title">
+          <h1 className="civic-page-heading">{t(mapMode ? 'staff.reportMapRegion' : 'nav.operations')}</h1>
+          {!mapMode && isWardOfficer && <span className="admin-queue-scope mt-1"><Layers3 size={14} aria-hidden="true" />{officerScope}</span>}
+          {!mapMode && !loading && summaryCounts === null && <p role="status" className="atlas-muted mt-1 text-sm">{t('staff.totalsError')}</p>}
         </div>
-        <span className="atlas-desk-scope"><Layers3 size={16} aria-hidden="true" /> <span className="min-w-0">{scope}</span></span>
-      </div>
+        <div className="atlas-ops-view-controls">
+          <div role="group" aria-label={t('staff.operationViews')} className="atlas-segmented atlas-desk-views">
+          {[
+            { mode: 'list', label: 'staff.listOnly', Icon: List },
+            { mode: 'table', label: 'staff.table', Icon: TableIcon },
+            { mode: 'map', label: 'staff.reportMap', Icon: MapIcon },
+          ].map(({ mode, label, Icon }) => (
+            <button key={mode} type="button" onClick={() => changeView(mode)} aria-pressed={viewMode === mode}
+              className="inline-flex items-center justify-center gap-1.5">
+              <Icon size={15} aria-hidden="true" />{t(label)}
+            </button>
+          ))}
+          </div>
+          {mapMode && <button ref={mapFiltersButton} type="button" aria-expanded={mapFiltersOpen} aria-controls="report-map-filters"
+            aria-label={t('staff.mapFilters')} className="civic-button civic-button--secondary atlas-map-filter-button"
+            onClick={() => mapFiltersOpen ? closeMapFilters() : setMapFiltersOpen(true)}>
+            <SlidersHorizontal size={15} aria-hidden="true" />{t('staff.mapFilters')}
+            {activeFilters.length > 0 && <span aria-hidden="true" className="atlas-map-filter-count">{activeFilters.length.toLocaleString(locale)}</span>}
+          </button>}
+        </div>
+      </header>
+      <div ref={mapFiltersPanel} id={mapMode ? 'report-map-filters' : undefined} hidden={mapMode && !mapFiltersOpen}
+        role={mapMode ? 'region' : undefined} aria-labelledby={mapMode ? 'report-map-filters-heading' : undefined}
+        className={mapMode ? 'atlas-map-filter-panel' : undefined}>
+      {mapMode && <div className="atlas-map-filter-heading">
+        <h2 ref={mapFiltersHeading} tabIndex={-1} id="report-map-filters-heading" className="font-bold">{t('staff.mapFilters')}</h2>
+        <button type="button" className="civic-icon-button" aria-label={t('common.close')} onClick={closeMapFilters}>
+          <X size={16} aria-hidden="true" />
+        </button>
+      </div>}
       <div className="atlas-desk-band shrink-0 border-b">
         <div role="group" aria-label={t('staff.statusFilters')} className="atlas-status-grid">
           <FilterChip
@@ -610,6 +668,7 @@ export default function DashboardPage() {
           />
           <FilterChip
             active={filterStatus === 'submitted'}
+            tone="submitted"
             label={t('status.submitted')}
             count={stats.submitted}
             onClick={() => {
@@ -621,6 +680,7 @@ export default function DashboardPage() {
           />
           <FilterChip
             active={filterStatus === 'assigned'}
+            tone="assigned"
             label={t('status.assigned')}
             count={stats.assigned}
             onClick={() => {
@@ -632,6 +692,7 @@ export default function DashboardPage() {
           />
           <FilterChip
             active={filterStatus === 'in_progress'}
+            tone="progress"
             label={t('status.in_progress')}
             count={stats.progress}
             onClick={() => {
@@ -643,6 +704,7 @@ export default function DashboardPage() {
           />
           <FilterChip
             active={filterStatus === 'resolved'}
+            tone="resolved"
             label={t('status.resolved')}
             count={stats.resolved}
             onClick={() => {
@@ -707,36 +769,6 @@ export default function DashboardPage() {
             <span>{t('staff.overdue', { count: stats.overdue })}</span>
           </button>
         </div>
-        <div role="group" aria-label={t('staff.operationViews')} className="atlas-segmented atlas-desk-views">
-          <button
-            type="button"
-            onClick={() => setViewMode('split')}
-            aria-pressed={viewMode === 'split'}
-            className="inline-flex items-center gap-1.5"
-          >
-            <Columns className="w-3.5 h-3.5" />
-            <span className="hidden lg:inline">{t('staff.listMap')}</span>
-            <span className="lg:hidden">{t('staff.listOnly')}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setViewMode('table')}
-            aria-pressed={viewMode === 'table'}
-            className="inline-flex items-center gap-1.5"
-          >
-            <TableIcon className="w-3.5 h-3.5" />
-            <span>{t('staff.table')}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setViewMode('map')}
-            aria-pressed={viewMode === 'map'}
-            className="inline-flex items-center gap-1.5"
-          >
-            <MapIcon className="w-3.5 h-3.5" />
-            <span>{t('staff.fullMap')}</span>
-          </button>
-        </div>
         </div>
       </div>
 
@@ -755,6 +787,7 @@ export default function DashboardPage() {
           }
         }}>
           <summary className="civic-button civic-button--secondary cursor-pointer list-none [&::-webkit-details-marker]:hidden">
+            <SlidersHorizontal size={15} aria-hidden="true" />
             {t('staff.moreFilters')}
             <ChevronDown size={14} aria-hidden="true" className="group-open:rotate-180" />
           </summary>
@@ -810,7 +843,7 @@ export default function DashboardPage() {
             : matchLabel}
         </p>}
         <div className="atlas-queue-actions ml-auto flex min-w-0 flex-wrap items-center gap-2">
-          <div className="atlas-pagination inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-1.5 py-1 text-[11px] font-bold text-slate-600 tabular-nums">
+          {totalPages > 1 && <div className="atlas-pagination inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-1.5 py-1 text-[11px] font-bold text-slate-600 tabular-nums">
             <button
               type="button"
               disabled={page <= 1}
@@ -832,7 +865,7 @@ export default function DashboardPage() {
             >
               <ChevronRight className="w-3.5 h-3.5" />
             </button>
-          </div>
+          </div>}
 
           <button
             type="button"
@@ -859,12 +892,12 @@ export default function DashboardPage() {
       </div>
 
       {activeFilters.length > 0 && (
-        <div role="group" aria-label="Active ticket filters" className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-slate-200 bg-white px-3 pb-2 sm:px-5">
+        <div role="group" aria-label={t('staff.activeFilters')} className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-slate-200 bg-white px-3 pb-2 sm:px-5">
           {activeFilters.map(({ key, label, clear }) => (
             <button
               key={key}
               type="button"
-              aria-label={`Remove filter ${label}`}
+              aria-label={t('staff.removeFilter', { label })}
               title={label}
               onClick={() => { clear(); setPage(1); }}
               className="inline-flex min-h-9 min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 text-xs font-semibold text-emerald-900 hover:border-emerald-500 hover:bg-emerald-100"
@@ -874,10 +907,12 @@ export default function DashboardPage() {
             </button>
           ))}
           <button type="button" onClick={resetAllFilters} className="inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-lg px-2 text-xs font-semibold text-slate-700 hover:bg-slate-100">
-            <RotateCcw size={13} aria-hidden="true" /> Clear all filters
+            <RotateCcw size={13} aria-hidden="true" /> {t('staff.clearFilters')}
           </button>
         </div>
       )}
+      </div>
+      </div>
 
       {/* Live Socket Notification Banner */}
       {liveToast && (
@@ -915,51 +950,44 @@ export default function DashboardPage() {
 
       {/* Main Workspace Area */}
       <div className="civic-queue-work flex-1 flex min-h-0 relative overflow-hidden">
-        {viewMode === 'split' && (
-          <>
-            <aside aria-label={t('staff.queue')} className="atlas-ops-pane atlas-ops-list w-full overflow-y-auto p-3 shrink-0">
-              <div className="atlas-ops-list-heading">
-                <h2 className="text-sm font-bold">{t('staff.queue')}</h2>
-                {!loading && selectionMatchesQueue && !search.trim() && matchLabel && <span className="atlas-muted text-xs tabular-nums">{matchLabel}</span>}
+        {viewMode === 'list' && (
+          <section aria-labelledby="report-queue-heading" className="atlas-ops-pane atlas-ops-list w-full overflow-y-auto p-3">
+            <div className="atlas-ops-list-heading">
+              <h2 id="report-queue-heading" className="text-sm font-bold">{t('staff.queue')}</h2>
+              {!loading && selectionMatchesQueue && !search.trim() && matchLabel && <span className="atlas-muted text-xs tabular-nums">{matchLabel}</span>}
+            </div>
+            {loading ? (
+              <SkeletonList count={6} heightClass="h-24" />
+            ) : filtered.length === 0 ? (
+              <div className="atlas-ops-empty">
+                <span className="atlas-tile-icon"><Inbox size={22} aria-hidden="true" /></span>
+                <p className="text-sm font-bold text-slate-700">{t('staff.empty')}</p>
+                {activeFilters.length > 0 && <button type="button" onClick={resetAllFilters} className="text-sm font-semibold text-emerald-800 underline">{t('staff.clearQueueFilters')}</button>}
               </div>
-              {loading ? (
-                <SkeletonList count={6} heightClass="h-24" />
-              ) : filtered.length === 0 ? (
-                <div className="atlas-ops-empty">
-                  <p className="text-sm font-bold text-slate-700">{t('staff.empty')}</p>
-                  {activeFilters.length > 0 && <button type="button" onClick={resetAllFilters} className="text-sm font-semibold text-emerald-800 underline">{t('staff.clearQueueFilters')}</button>}
-                </div>
-              ) : (
-                filtered.map((r) => (
+            ) : (
+              <div className="atlas-ops-grid">
+                {filtered.map((r) => (
                   <ReportCard
                     key={r._id}
                     report={r}
                     active={selected?._id === r._id}
                     onClick={() => selectTicket(r)}
                   />
-                ))
-              )}
-            </aside>
-
-            {/* Expansive GIS Map */}
-            {showSplitMap && <section aria-label={t('staff.fullMap')} className="atlas-ops-pane flex-1 relative min-w-0 overflow-hidden">
-              <ReportMap
-                reports={filtered}
-                authorities={authorities}
-                selected={selected}
-                onSelect={(r) => selectTicket(r)}
-              />
-            </section>}
-          </>
+                ))}
+              </div>
+            )}
+          </section>
         )}
 
-        {viewMode === 'map' && (
-          <section aria-label={t('staff.fullMap')} className="atlas-ops-pane flex-1 relative overflow-hidden">
+        {mapMode && (
+          <section aria-label={t('staff.reportMapRegion')} className="atlas-ops-pane flex min-w-0 flex-1 overflow-hidden">
             <ReportMap
-              reports={filtered}
+              reports={selectionMatchesQueue ? filtered : EMPTY_REPORTS}
+              queueKey={selectionMatchesQueue ? queueKey : null}
+              loading={loading || (!loadError && !selectionMatchesQueue)}
               authorities={authorities}
               selected={selected}
-              onSelect={(r) => selectTicket(r)}
+              onSelect={selectTicket}
             />
           </section>
         )}
@@ -1055,7 +1083,7 @@ export default function DashboardPage() {
                           <p className="text-[11px] text-slate-500 truncate">{r.description}</p>
                         </td>
                         <td className="py-2.5 px-3 text-[11px] font-semibold text-slate-700">
-                          {r.authorityId?.name || (
+                          {r.authorityId?.name || r.municipalityId?.name || (
                             <span className="text-amber-700 font-bold">{t('staff.unassigned')}</span>
                           )}
                         </td>
@@ -1339,7 +1367,7 @@ export default function DashboardPage() {
                       }
                       className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-2 text-xs font-bold text-slate-800 disabled:opacity-70"
                     >
-                      <option value="">{t('staff.review')}</option>
+                      {!user?.jurisdictionId && <option value="">{t('staff.review')}</option>}
                       {authorities.map((a) => (
                         <option key={a._id} value={a._id}>
                           {a.name} — {a.department}
@@ -1452,10 +1480,10 @@ export default function DashboardPage() {
                       </a>
                     )}
                   </div>
-                  {selected.authorityId?.name && (
+                  {(selected.authorityId?.name || selected.municipalityId?.name) && (
                     <p className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-600 pt-1">
                       <Building2 className="w-3.5 h-3.5 text-[#0B1F3A]" />
-                      {selected.authorityId.name} ({selected.authorityId.department})
+                      {selected.authorityId?.name ? `${selected.authorityId.name} (${selected.authorityId.department})` : selected.municipalityId.name}
                     </p>
                   )}
                 </div>
@@ -1485,7 +1513,7 @@ export default function DashboardPage() {
                 </div>
               </div>
 
-              <div className="p-3 border-t border-slate-200 bg-slate-50 shrink-0 print:hidden">
+              {!user?.jurisdictionId && <div className="p-3 border-t border-slate-200 bg-slate-50 shrink-0 print:hidden">
                 <button
                   type="button"
                   onClick={handleDelete}
@@ -1494,7 +1522,7 @@ export default function DashboardPage() {
                   <Trash2 className="w-3.5 h-3.5" />
                   <span>{t('staff.remove')}</span>
                 </button>
-              </div>
+              </div>}
             </motion.aside>
           </>
         )}
@@ -1533,12 +1561,13 @@ export default function DashboardPage() {
   );
 }
 
-function FilterChip({ active, label, count, onClick }) {
+function FilterChip({ active, label, count, onClick, tone }) {
   return (
     <button
       type="button"
       onClick={onClick}
       aria-pressed={active}
+      data-tone={tone}
       className="civic-metric cursor-pointer border text-xs font-semibold"
     >
       <strong className="tabular-nums">{count}</strong>

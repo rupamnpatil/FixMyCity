@@ -17,13 +17,16 @@ async function processAnnouncementEmails() {
   const notice = await Announcement.findOneAndUpdate(
     { 'emailDelivery.nextAttemptAt': { $lte: now } },
     { $set: { 'emailDelivery.lease': lease, 'emailDelivery.nextAttemptAt': new Date(now.getTime() + leaseMs) } },
-    { new: true, sort: { 'emailDelivery.nextAttemptAt': 1 } },
+    { returnDocument: 'after', sort: { 'emailDelivery.nextAttemptAt': 1 } },
   ).select('+emailDelivery').lean();
   if (!notice) return;
 
   const claim = { _id: notice._id, 'emailDelivery.lease': lease };
-  const complete = () => Announcement.updateOne(claim, { $unset: { emailDelivery: 1 } });
-  if (notice.expiresAt && notice.expiresAt <= now) return complete();
+  const complete = (state = 'complete') => Announcement.updateOne(claim, {
+    $set: { 'emailStatus.state': state },
+    $unset: { emailDelivery: 1 },
+  });
+  if (notice.expiresAt && notice.expiresAt <= now) return complete('expired');
 
   const ward = notice.emailDelivery.wardId || notice.authorityId;
   const wardIds = await Authority.distinct('_id', { wardId: null, ...(ward ? { _id: ward } : {}) });
@@ -48,7 +51,7 @@ async function processAnnouncementEmails() {
       { ...claim, $or: [{ expiresAt: null }, { expiresAt: { $gt: checkedAt } }] },
       { $set: { 'emailDelivery.nextAttemptAt': new Date(checkedAt.getTime() + leaseMs) } },
     );
-    if (!renewed.matchedCount) return complete();
+    if (!renewed.matchedCount) return complete('expired');
 
     if (String(recipient._id) !== String(notice.emailDelivery.retryRecipient)) attempts = 0;
     const result = await email.sendAnnouncementEmail({ to: recipient.email, notice, recipientId: recipient._id });
@@ -68,6 +71,7 @@ async function processAnnouncementEmails() {
     attempts = 0;
     const checkpoint = await Announcement.updateOne(claim, {
       $set: { 'emailDelivery.cursor': cursor, 'emailDelivery.attempts': attempts },
+      $inc: { [result.success ? 'emailStatus.accepted' : 'emailStatus.failed']: 1 },
       $unset: { 'emailDelivery.retryRecipient': 1 },
     });
     if (!checkpoint.matchedCount) return;

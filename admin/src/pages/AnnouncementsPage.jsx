@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Megaphone, Send, Trash2, Radio, Clock, Zap, Building2 } from 'lucide-react';
+import { Megaphone, Send, Trash2, Clock, Zap, Building2, Mail, RefreshCw } from 'lucide-react';
 import client from '../api/client';
 import { useLanguage } from '../context/LanguageContext';
 import { useAuth } from '../context/AuthContext';
@@ -48,17 +48,23 @@ export default function AnnouncementsPage() {
   const [authorityId, setAuthorityId] = useState(userWardId);
   const [expiresAt, setExpiresAt] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [emailAvailable, setEmailAvailable] = useState(null);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const labels = residenceLabels[lang];
 
   const fetchAnnouncements = async () => {
+    setLoading(true);
+    setLoadFailed(false);
     try {
       const [annRes, authRes] = await Promise.all([
         client.get('/announcements'),
         client.get('/authorities'),
       ]);
       setAnnouncements(annRes.data.announcements || []);
+      setEmailAvailable(annRes.data.emailAvailable ?? null);
       setAuthorities(authRes.data.authorities || []);
-    } catch (err) {
-      console.log(err.message);
+    } catch {
+      setLoadFailed(true);
     } finally {
       setLoading(false);
     }
@@ -72,17 +78,18 @@ export default function AnnouncementsPage() {
     null,
     null,
     null,
-    (a) => setAnnouncements((prev) => (prev.some((x) => x._id === a._id) ? prev : [a, ...prev])),
+    (a) => { if (!user?.jurisdictionId) setAnnouncements((prev) => (prev.some((x) => x._id === a._id) ? prev : [a, ...prev])); },
     ({ id }) => setAnnouncements((prev) => prev.filter((a) => a._id !== id))
   );
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (!title.trim() || !body.trim()) return;
+    if (submitting || !title.trim() || !body.trim()) return;
     if (!isWardOfficer && !authorityId) return;
     const citywide = !isWardOfficer && authorityId === 'citywide';
     setSubmitting(true);
     try {
+      if (citywide && !(await confirm({ title: labels.allWards, message: labels.confirmAllWards, confirmLabel: t('staff.publish') }))) return;
       await client.post('/announcements', {
         title: title.trim(),
         body: body.trim(),
@@ -205,8 +212,8 @@ export default function AnnouncementsPage() {
                 className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs font-bold focus:outline-none focus:ring-2 focus:ring-[#0B1F3A] disabled:opacity-70"
               >
                 {!isWardOfficer && <>
-                  <option value="" disabled>{residenceLabels[lang].selectArea}</option>
-                  <option value="citywide">All City Wards (City-Wide)</option>
+                  <option value="" disabled>{labels.selectArea}</option>
+                  {!user?.jurisdictionId && <option value="citywide">{labels.allWards}</option>}
                 </>}
                 {authorities.map((auth) => (
                   <option key={auth._id} value={auth._id}>
@@ -214,7 +221,8 @@ export default function AnnouncementsPage() {
                   </option>
                 ))}
               </select>
-              <p className="mt-2 text-xs text-slate-600">{residenceLabels[lang].adminHint}</p>
+              <p className="mt-2 text-xs text-slate-600">{labels.adminHint}</p>
+              {emailAvailable === false && <p role="status" className="mt-2 text-xs font-semibold text-amber-800">{labels.emailUnavailable}</p>}
             </div>
 
             <div className="grid grid-cols-2 gap-3">
@@ -263,13 +271,15 @@ export default function AnnouncementsPage() {
             <p className="text-[11px] font-extrabold text-slate-500 uppercase tracking-wider">
               Active Advisories ({announcements.length})
             </p>
-            <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-emerald-700">
-              <Radio className="w-3 h-3" /> Synced live with citizen devices
-            </span>
+            <button type="button" className="civic-button civic-button--secondary" disabled={loading} onClick={fetchAnnouncements}>
+              <RefreshCw size={15} aria-hidden="true" />{t('common.refresh')}
+            </button>
           </div>
 
           {loading ? (
             <SkeletonList count={3} heightClass="h-24" />
+          ) : loadFailed ? (
+            <p role="alert" className="civic-panel p-4 text-sm text-rose-800">{labels.alertLoadError}</p>
           ) : announcements.length === 0 ? (
             <div className="bg-white rounded-xl border border-dashed border-slate-300 p-10 text-center">
               <p className="text-xs font-bold text-slate-700">No active city advisories</p>
@@ -301,7 +311,7 @@ export default function AnnouncementsPage() {
                         </span>
                         <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded bg-slate-100 text-[#0B1F3A] border border-slate-200">
                           <Building2 className="w-3 h-3 text-[#0F766E]" />
-                          {a.authorityId?.name || 'City-Wide'}
+                          {a.authorityId?.name || labels.allWards}
                         </span>
                       </div>
                       <span className="text-[11px] text-slate-400 font-medium tabular-nums shrink-0">
@@ -315,6 +325,13 @@ export default function AnnouncementsPage() {
                     </div>
                     <h3 className="font-bold text-sm text-[#0B1F3A] mb-1">{a.title}</h3>
                     <p className="text-xs text-slate-600 leading-relaxed">{a.body}</p>
+                    {a.emailStatus && <p className="mt-2 flex items-start gap-1.5 text-xs text-slate-700">
+                      <Mail size={14} className="shrink-0" aria-hidden="true" />
+                      <span>{labels[a.emailStatus.state === 'queued' && emailAvailable === false ? 'emailPaused' : `email_${a.emailStatus.state}`]}
+                        {' · '}{labels.emailAccepted.replace('{count}', (a.emailStatus.accepted ?? 0).toLocaleString(locale))}
+                        {(a.emailStatus.failed ?? 0) > 0 && <> · {labels.emailFailed.replace('{count}', a.emailStatus.failed.toLocaleString(locale))}</>}
+                      </span>
+                    </p>}
                     {a.expiresAt && (
                       <p className="inline-flex items-center gap-1 text-[10px] text-slate-400 font-semibold mt-2">
                         <Clock className="w-3 h-3" /> Expires: {new Date(a.expiresAt).toLocaleString()}

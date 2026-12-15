@@ -1,5 +1,6 @@
 const Notification = require('../models/Notification');
 const User = require('../models/User');
+const Jurisdiction = require('../models/Jurisdiction');
 const { sendExpoPushNotification } = require('./pushService');
 const { sendStatusUpdateEmail } = require('./emailService');
 
@@ -99,10 +100,14 @@ const notifyOfficersNewReport = async ({ io, report, authority = null }) => {
   if (!report || process.env.NODE_ENV === 'test') return;
   try {
     const activeAdmins = { role: 'admin', isSuspended: { $ne: true } };
-    let officers = await User.find({ ...activeAdmins, authorityId: authority?._id || null }).select('_id').lean();
+    let officers = authority?._id ? await User.find({ ...activeAdmins, authorityId: authority._id }).select('_id').lean() : [];
     const unstaffed = Boolean(authority?._id && officers.length === 0);
-    if (unstaffed) {
-      officers = await User.find({ ...activeAdmins, authorityId: null }).select('_id').lean();
+    if (!officers.length && report.municipalityId) {
+      const area = await Jurisdiction.findById(report.municipalityId).select('ancestorIds').lean();
+      if (area) officers = await User.find({ ...activeAdmins, role: 'regional_admin', jurisdictionId: { $in: [area._id, ...area.ancestorIds] } }).select('_id').lean();
+    }
+    if (!officers.length) {
+      officers = await User.find({ ...activeAdmins, authorityId: null, jurisdictionId: null }).select('_id').lean();
     }
     if (officers.length === 0) return;
 

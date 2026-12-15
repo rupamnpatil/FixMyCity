@@ -3,6 +3,14 @@ const Authority = require('../models/Authority');
 const Report = require('../models/Report');
 const User = require('../models/User');
 const { resolveAuthorityForLocation } = require('../services/routingService');
+const { isNationalAdmin, scopedTeamIds, scopedWards } = require('../services/staffScope');
+const Jurisdiction = require('../models/Jurisdiction');
+
+async function wardName(label, localBody) {
+  const parents = await Jurisdiction.find({ _id: { $in: localBody.ancestorIds } }).select('name').lean();
+  const names = new Map(parents.map(({ _id, name }) => [String(_id), name]));
+  return [label, localBody.name, ...localBody.ancestorIds.slice().reverse().map((id) => names.get(String(id)))].filter(Boolean).join(' · ');
+}
 
 const { DEPARTMENTS } = require('../utils/departments');
 
@@ -73,7 +81,7 @@ exports.createAuthority = async (req, res) => {
     if (typeof wardId !== 'string' || !mongoose.isObjectIdOrHexString(wardId) || coordinates !== undefined || bounds !== undefined) {
       return res.status(400).json({ success: false, message: 'Choose a ward. Department teams use its existing boundary.' });
     }
-    const ward = await Authority.findOne({ _id: wardId, wardId: null }).lean();
+    const ward = await Authority.findOne({ _id: wardId, wardId: null, ...(req.staffScope ? { municipalityId: req.staffScope._id } : {}) }).lean();
     if (!ward) return res.status(404).json({ success: false, message: 'Ward not found.' });
     if (ward.department === department) return res.status(409).json({ success: false, message: 'This ward already has that department.' });
     try {
@@ -84,8 +92,8 @@ exports.createAuthority = async (req, res) => {
       return res.status(409).json({ success: false, message: 'That department or team name is already in use.' });
     }
   }
-  if (typeof name !== 'string' || !name.trim()) {
-    return res.status(400).json({ success: false, message: 'Ward name is required.' });
+  if (typeof name !== 'string' || !name.trim() || name.trim().length > 120) {
+    return res.status(400).json({ success: false, message: 'Enter a ward name up to 120 characters.' });
   }
 
   const normalized = normalizePolygonCoordinates(coordinates, bounds);
@@ -93,9 +101,11 @@ exports.createAuthority = async (req, res) => {
     return res.status(400).json({ success: false, message: normalized.error });
   }
 
+  const wardLabel = name.trim();
   const authority = await Authority.create({
-    name: name.trim(),
+    name: req.staffScope ? await wardName(wardLabel, req.staffScope) : wardLabel,
     department,
+    ...(req.staffScope ? { wardLabel, municipalityId: req.staffScope._id } : {}),
     boundary: { type: 'Polygon', coordinates: normalized.coordinates },
   });
 
@@ -103,17 +113,19 @@ exports.createAuthority = async (req, res) => {
 };
 
 exports.getAllAuthorities = async (req, res) => {
-  const isSuperAdmin = req.user?.role === 'admin' && !req.user.authorityId;
+  const isSuperAdmin = isNationalAdmin(req.user) || Boolean(req.staffScope);
+  const teams = await scopedTeamIds(req);
+  const reportScope = teams ? { $in: teams } : { $ne: null };
   const [authorities, counts, staffing] = await Promise.all([
-    Authority.find().sort('name').lean(),
+    Authority.find(teams ? { _id: { $in: teams } } : {}).sort('name').lean(),
     Report.aggregate([
-      { $match: { authorityId: { $ne: null } } },
+      { $match: { authorityId: reportScope } },
       { $group: { _id: '$authorityId', count: { $sum: 1 }, open: {
         $sum: { $cond: [{ $in: ['$status', ['resolved', 'rejected']] }, 0, 1] },
       } } },
     ]),
     isSuperAdmin ? User.aggregate([
-      { $match: { role: 'admin', authorityId: { $ne: null }, isSuspended: { $ne: true } } },
+      { $match: { role: 'admin', authorityId: reportScope, isSuspended: { $ne: true } } },
       { $group: { _id: '$authorityId', count: { $sum: 1 } } },
     ]) : [],
   ]);
@@ -137,7 +149,7 @@ exports.updateAuthority = async (req, res) => {
     return res.status(400).json({ success: false, message: 'Invalid authority ID.' });
   }
 
-  const authority = await Authority.findById(id);
+  const authority = req.staffScope ? await Authority.findOne({ _id: id, municipalityId: req.staffScope._id }) : await Authority.findById(id);
   if (!authority) {
     return res.status(404).json({ success: false, message: 'Municipal zone not found.' });
   }
@@ -148,10 +160,18 @@ exports.updateAuthority = async (req, res) => {
   const { name, department, coordinates, bounds } = req.body;
 
   if (name !== undefined) {
-    if (!String(name).trim()) {
-      return res.status(400).json({ success: false, message: 'Zone name cannot be empty.' });
+    if (typeof name !== 'string' || !name.trim() || name.trim().length > 120) {
+      return res.status(400).json({ success: false, message: 'Enter a ward name up to 120 characters.' });
     }
-    authority.name = String(name).trim();
+    const label = name.trim();
+    if (authority.municipalityId && label !== (authority.wardLabel || authority.name)) {
+      const localBody = req.staffScope || await Jurisdiction.findById(authority.municipalityId).lean();
+      if (!localBody) return res.status(409).json({ success: false, message: 'The ward’s local body is unavailable.' });
+      authority.wardLabel = label;
+      authority.name = await wardName(label, localBody);
+    } else if (!authority.municipalityId) {
+      authority.name = label;
+    }
   }
 
   if (department !== undefined) {
@@ -216,11 +236,24 @@ exports.locateAuthority = async (req, res) => {
       !Number.isFinite(x) || Math.abs(x) > 180 || !Number.isFinite(y) || Math.abs(y) > 90) {
     return res.status(400).json({ success: false, message: 'Enter valid longitude and latitude.' });
   }
-  const isSuperAdmin = req.user?.role === 'admin' && !req.user.authorityId;
-  const { authority, department, reason, matchingWards } = await resolveAuthorityForLocation(x, y, typeof category === 'string' ? category : null, { includeMatchingWards: isSuperAdmin });
+  const isSuperAdmin = isNationalAdmin(req.user) || Boolean(req.staffScope);
+  const result = await resolveAuthorityForLocation(x, y, typeof category === 'string' ? category : null, { includeMatchingWards: isSuperAdmin });
+  let { authority, department, reason, matchingWards, cityName } = result;
+  if (req.staffScope) {
+    const teams = new Set((await scopedTeamIds(req)).map(String));
+    matchingWards = matchingWards.filter(({ _id }) => teams.has(String(_id)));
+    const cityInScope = reason === 'city_queue' && (await scopedWards(req)).municipalityId.$in
+      .some((id) => String(id) === String(result.municipalityId));
+    if ((!matchingWards.length && !cityInScope) || (authority && !teams.has(String(authority._id)))) {
+      authority = null;
+      reason = 'outside_coverage';
+      cityName = undefined;
+    }
+  }
   const routing = { department, reason };
   if (isSuperAdmin) {
     routing.matchingWards = matchingWards;
+    if (cityName) routing.cityName = cityName;
     if (authority) routing.activeOfficers = await User.countDocuments({ role: 'admin', authorityId: authority._id, isSuspended: { $ne: true } });
   }
   res.json({ success: true, authority, routing });

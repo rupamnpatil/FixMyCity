@@ -1,7 +1,9 @@
 const jwt = require('jsonwebtoken');
 const User = require('../models/User');
+const Jurisdiction = require('../models/Jurisdiction');
+const { isNationalAdmin } = require('../services/staffScope');
 
-exports.protect = async (req, res, next) => {
+const protect = (allowScopedStaff) => async (req, res, next) => {
   try {
     let token;
     if (
@@ -44,6 +46,13 @@ exports.protect = async (req, res, next) => {
         message: 'Your assigned ward is unavailable. Please contact a super administrator.',
       });
     }
+    if (user.jurisdictionId || user.role === 'regional_admin') {
+      if (!allowScopedStaff || user.role !== 'regional_admin' || !user.jurisdictionId || user.authorityId) {
+        return res.status(403).json({ success: false, message: 'This action is outside your staff access.' });
+      }
+      req.staffScope = await Jurisdiction.findById(user.jurisdictionId).lean();
+      if (!req.staffScope) return res.status(403).json({ success: false, message: 'Your assigned area is unavailable.' });
+    }
     req.user = user;
     next();
   } catch (err) {
@@ -51,15 +60,19 @@ exports.protect = async (req, res, next) => {
   }
 };
 
+exports.protect = protect(false);
+exports.protectScoped = protect(true);
+
 exports.authorize = (...roles) => (req, res, next) => {
-  if (!roles.includes(req.user.role)) {
+  const role = req.staffScope && req.user.role === 'regional_admin' ? 'admin' : req.user.role;
+  if (!roles.includes(role)) {
     return res.status(403).json({ success: false, message: 'Forbidden' });
   }
   next();
 };
 
 exports.requireSuperAdmin = (req, res, next) => {
-  if (req.user?.role !== 'admin' || req.user?.authorityId) {
+  if (!isNationalAdmin(req.user)) {
     return res.status(403).json({
       success: false,
       message: 'Super Administrator access is required for city-wide configuration.',

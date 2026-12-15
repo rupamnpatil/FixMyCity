@@ -2,6 +2,7 @@ const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const User = require('../models/User');
+const Jurisdiction = require('../models/Jurisdiction');
 const { readResidence } = require('../services/residenceService');
 const { isSmsGatewayConfigured, normalizeIndianMobile, sendSmsOtp } = require('../services/smsService');
 const { isEmailGatewayConfigured, sendEmailOtp } = require('../services/emailService');
@@ -43,7 +44,7 @@ const signToken = (user) =>
   jwt.sign(
     { id: user._id, tv: typeof user.tokenVersion === 'number' ? user.tokenVersion : 0 },
     process.env.JWT_SECRET,
-    { algorithm: 'HS256', expiresIn: user.role === 'admin' ? '8h' : process.env.JWT_EXPIRES_IN || '24h' }
+    { algorithm: 'HS256', expiresIn: ['admin', 'regional_admin'].includes(user.role) ? '8h' : process.env.JWT_EXPIRES_IN || '24h' }
   );
 
 const hashOtp = (otp) =>
@@ -61,7 +62,7 @@ const verifyHashedOtp = (storedHash, inputOtp) => {
   return crypto.timingSafeEqual(a, b);
 };
 
-const serializeUser = (user) => ({
+const serializeUser = (user, area = null) => ({
   id: user._id,
   _id: user._id,
   name: user.name,
@@ -70,8 +71,10 @@ const serializeUser = (user) => ({
   isPhoneVerified: Boolean(user.isPhoneVerified),
   isEmailVerified: Boolean(user.isEmailVerified),
   smsVerificationAvailable: smsVerificationAvailable(),
-  role: user.role,
+  role: user.role === 'regional_admin' ? 'admin' : user.role,
   authorityId: user.authorityId || null,
+  jurisdictionId: user.jurisdictionId?._id || user.jurisdictionId || null,
+  jurisdiction: area ? { name: area.name, type: area.type } : null,
   points: Math.max(0, user.points || 0),
   badges: user.badges || [],
 });
@@ -161,15 +164,16 @@ exports.login = async (req, res) => {
   }
 
   const token = signToken(user);
+  const area = user.jurisdictionId ? await Jurisdiction.findById(user.jurisdictionId).select('name type').lean() : null;
   res.json({
     success: true,
     token,
-    user: serializeUser(user),
+    user: serializeUser(user, area),
   });
 };
 
 exports.me = async (req, res) => {
-  res.json({ success: true, user: serializeUser(req.user) });
+  res.json({ success: true, user: serializeUser(req.user, req.staffScope) });
 };
 
 exports.logoutAll = async (req, res) => {

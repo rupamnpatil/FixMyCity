@@ -12,6 +12,8 @@ type User = {
   phone?: string;
   role: 'citizen' | 'admin';
   authorityId?: { _id: string; name: string; department?: string } | null;
+  jurisdictionId?: string | null;
+  jurisdiction?: { name: string; type: 'state' | 'district' | 'municipality' } | null;
   isEmailVerified: boolean;
   isPhoneVerified: boolean;
   smsVerificationAvailable?: boolean;

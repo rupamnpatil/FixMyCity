@@ -6,6 +6,75 @@ import { resolve } from 'node:path';
 import { chromium } from 'playwright-core';
 import { createServer } from 'vite';
 
+test('a delegated district admin can find its local body and appoint staff from a phone-sized screen', { timeout: 45000 }, async () => {
+  const server = await createServer({ mode: 'production', define: { 'import.meta.env.VITE_API_URL': '"/api"', 'import.meta.env.VITE_SOCKET_URL': '"/"' }, server: { host: '127.0.0.1', port: 0 } });
+  await server.listen();
+  const base = `http://127.0.0.1:${server.httpServer.address().port}`;
+  let browser;
+  try {
+    browser = await chromium.launch({ channel: process.env.FIXMYCITY_TEST_BROWSER || 'chrome', headless: true });
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' });
+    const user = { id: 'district-admin', name: 'District staff', role: 'admin', jurisdictionId: 'district-a', jurisdiction: { name: 'District A', type: 'district' } };
+    const areas = [
+      { _id: 'district-a', name: 'District A', type: 'district', ancestorIds: [] },
+      { _id: 'local-a', name: 'Local Body A', type: 'municipality', parentId: 'district-a', ancestorIds: ['district-a'] },
+    ];
+    let appointment;
+    const staff = [];
+    await page.route('**/*', (route) => {
+      const url = new URL(route.request().url());
+      if (url.origin !== base) return route.abort();
+      if (!url.pathname.startsWith('/api/')) return route.continue();
+      if (url.pathname === '/api/auth/me') return route.fulfill({ json: { user } });
+      if (url.pathname === '/api/jurisdictions') return route.fulfill({ json: { areas, scope: user.jurisdictionId } });
+      if (url.pathname === '/api/jurisdictions/staff') {
+        if (route.request().method() === 'POST') {
+          appointment = route.request().postDataJSON();
+          staff.push({ _id: 'local-admin', name: appointment.name, email: appointment.email, jurisdictionId: { name: 'Local Body A', type: 'municipality' } });
+          return route.fulfill({ status: 201, json: { user: staff[0] } });
+        }
+        return route.fulfill({ json: { staff, pages: 1 } });
+      }
+      return route.fulfill({ json: { authorities: [], reports: [], notifications: [] } });
+    });
+    await page.addInitScript((account) => {
+      sessionStorage.setItem('token', 'district-session');
+      sessionStorage.setItem('user', JSON.stringify(account));
+    }, user);
+    await page.goto(`${base}/admin/areas`);
+    await page.getByRole('heading', { name: 'Areas and staff' }).waitFor();
+    await page.getByRole('searchbox', { name: 'Find an area' }).fill('Local Body');
+    await page.getByRole('button', { name: /District A \/ Local Body A/ }).click();
+    const appointStaff = page.getByRole('button', { name: 'Appoint staff' });
+    await appointStaff.click();
+    const staffDialog = page.getByRole('dialog', { name: 'Appoint staff' });
+    await staffDialog.waitFor();
+    await page.keyboard.press('Escape');
+    await staffDialog.waitFor({ state: 'hidden' });
+    assert.equal(await appointStaff.evaluate((element) => document.activeElement === element), true);
+    await appointStaff.click();
+    await page.getByLabel('Full name').fill('Municipal staff');
+    await page.getByLabel('Work email').fill('staff@example.com');
+    await page.getByLabel('Initial password').fill('test-fixture-pass');
+    const assignment = page.getByLabel('Assigned area or team');
+    assert.equal(await assignment.locator('option[value="area:district-a"]').count(), 0);
+    assert.equal(await assignment.inputValue(), 'area:local-a');
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await page.getByRole('heading', { name: 'Municipal staff' }).waitFor();
+    assert.equal(appointment.jurisdictionId, 'local-a');
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    if (process.env.FIXMYCITY_SCREENSHOTS) {
+      await mkdir(process.env.FIXMYCITY_SCREENSHOTS, { recursive: true });
+      await page.screenshot({ path: resolve(process.env.FIXMYCITY_SCREENSHOTS, 'areas-mobile.png'), animations: 'disabled' });
+    }
+    await page.goto(`${base}/admin/super/users`);
+    await page.waitForURL(`${base}/admin`);
+  } finally {
+    await browser?.close();
+    await server.close();
+  }
+});
+
 test('a super admin assigns a ward department and its officer receives only that queue', { timeout: 45000 }, async () => {
   const server = await createServer({ mode: 'demo', server: { host: '127.0.0.1', port: 0 } });
   await server.listen();
@@ -87,9 +156,55 @@ test('a super admin assigns a ward department and its officer receives only that
     await page.keyboard.press('Escape');
     await page.getByRole('dialog', { name: 'Report details' }).waitFor({ state: 'hidden' });
     assert.equal(await waterTicket.evaluate((element) => document.activeElement === element), true);
+    await page.getByText('More filters', { exact: true }).click();
+    await departmentFilter.selectOption('Water');
+    await page.getByRole('button', { name: 'Done', exact: true }).click();
+    await waterTicket.waitFor();
     await page.setViewportSize({ width: 320, height: 680 });
-    await page.getByRole('button', { name: 'Full Map', exact: true }).click();
-    await page.getByRole('region', { name: 'Full Map', exact: true }).getByRole('searchbox').waitFor();
+    await page.getByRole('button', { name: 'Map', exact: true }).click();
+    const reportMap = page.getByRole('region', { name: 'Report map', exact: true });
+    const mapSearch = reportMap.getByRole('searchbox', { name: 'Search the operations map' });
+    await mapSearch.waitFor();
+    const mapCanvas = reportMap.locator('.leaflet-container');
+    const mobileMap = await mapCanvas.boundingBox();
+    assert.ok(mobileMap.height >= 408, 'The map should fill at least 60% of the phone viewport.');
+    assert.equal(await page.getByRole('region', { name: 'Report queue', exact: true }).count(), 0);
+    assert.equal(await reportMap.locator('.leaflet-overlay-pane path').count(), 0);
+    const mapTools = reportMap.getByLabel('Map tools', { exact: true });
+    await mapTools.click();
+    await reportMap.getByRole('combobox', { name: 'Jump to ward' }).selectOption({ label: 'Ward 01' });
+    await mapTools.click();
+    const boundaries = reportMap.getByRole('button', { name: 'Ward boundaries' });
+    await boundaries.click();
+    await reportMap.locator('.leaflet-overlay-pane path').first().waitFor({ state: 'attached' });
+    await mapTools.click();
+    assert.equal(await boundaries.getAttribute('aria-pressed'), 'true');
+    await boundaries.click();
+    await reportMap.locator('.leaflet-overlay-pane path').first().waitFor({ state: 'detached' });
+    await reportMap.getByRole('button', { name: 'Fit reports' }).click();
+    await mapSearch.fill('leak near the path');
+    await mapSearch.press('Enter');
+    await reportMap.getByRole('button', { name: /Sample leak near the path/ }).click();
+    await page.getByRole('dialog', { name: 'Report details' }).waitFor();
+    await page.keyboard.press('Escape');
+    await page.getByRole('dialog', { name: 'Report details' }).waitFor({ state: 'hidden' });
+    const mapFilters = page.getByRole('button', { name: 'Filters', exact: true });
+    const filterPanel = page.getByRole('region', { name: 'Filters', exact: true });
+    assert.equal(await filterPanel.count(), 0);
+    await mapFilters.click();
+    await filterPanel.getByRole('button', { name: 'Clear all filters' }).click();
+    await page.keyboard.press('Escape');
+    await filterPanel.waitFor({ state: 'hidden' });
+    assert.equal(await mapFilters.evaluate((element) => document.activeElement === element), true);
+    await reportMap.getByTitle('Reports at this location (2)', { exact: true }).click();
+    await reportMap.getByRole('button', { name: /Sample pothole near the path/ }).click();
+    await page.getByRole('dialog', { name: 'Report details' }).waitFor();
+    await page.keyboard.press('Escape');
+    await page.getByRole('dialog', { name: 'Report details' }).waitFor({ state: 'hidden' });
+    if (process.env.FIXMYCITY_SCREENSHOTS) {
+      await mapCanvas.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: resolve(process.env.FIXMYCITY_SCREENSHOTS, 'report-map-mobile.png'), animations: 'disabled' });
+    }
     await page.getByRole('button', { name: 'List', exact: true }).click();
     await waterTicket.waitFor();
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
@@ -479,8 +594,14 @@ test('demo completes resident-to-officer workflow and isolates super-admin route
     assert.equal((await request('patch', `/reports/${reportId}/status`, { status: 'resolved', note: 'Fixed the pothole.' })).status, 400);
     await page.setViewportSize({ width: 1440, height: 900 });
     assert.equal(await mobileMenu.isVisible(), false);
-    await page.getByRole('button', { name: 'List & Map', exact: true }).click();
+    await page.getByRole('button', { name: 'List', exact: true }).click();
+    assert.equal(await page.getByRole('region', { name: 'Report map', exact: true }).count(), 0);
     await capture('operations-desktop');
+    await page.getByRole('button', { name: 'Map', exact: true }).click();
+    const desktopMap = page.getByRole('region', { name: 'Report map', exact: true }).locator('.leaflet-container');
+    await desktopMap.waitFor();
+    assert.ok((await desktopMap.boundingBox()).height >= 630, 'The map should fill at least 70% of the desktop viewport.');
+    await capture('report-map-desktop');
     await page.goto(`${base}/admin?ticket=${reportId}`);
     const dossier = page.getByRole('dialog', { name: 'Report details' });
     await dossier.getByLabel('Staff note').fill('Fixed the pothole and inspected the surface.');
@@ -607,6 +728,13 @@ test('live homepage and GIS show actual totals or unavailable states, with citiz
     let analyticsRequests = 0;
     let publicStatsAvailable = true;
     let locationMode = 'error';
+    let repairEvidenceReady = false;
+    const fixtureCity = { _id: 'coverage-city', name: 'Local Body A', type: 'municipality', ancestorIds: [] };
+    const fixtureBoundary = {
+      id: 'R9042', label: 'Coverage fixture',
+      geometry: { type: 'Polygon', coordinates: [[[73, 19], [73.1, 19], [73.1, 19.1], [73, 19.1], [73, 19]]] },
+    };
+    let coverageRequest;
     const oldReport = {
       _id: 'old-report', description: 'Older pothole near the culvert', address: 'Ward 04',
       category: 'pothole', status: 'submitted', createdAt: '2025-01-01T00:00:00Z',
@@ -627,11 +755,42 @@ test('live homepage and GIS show actual totals or unavailable states, with citiz
         const user = route.request().headers().authorization === 'Bearer staff-session' ? staff : resident;
         return route.fulfill({ json: { user } });
       }
+      if (url.pathname === '/api/jurisdictions') return route.fulfill({ json: { areas: [fixtureCity] } });
+      if (url.pathname === '/api/jurisdictions/staff') return route.fulfill({ json: { staff: [], pages: 1 } });
+      if (url.pathname === '/api/jurisdictions/city-boundaries') {
+        return route.fulfill({ json: { results: [{ id: fixtureBoundary.id, label: fixtureBoundary.label }] } });
+      }
+      if (url.pathname === '/api/jurisdictions/city-boundaries/R9042') return route.fulfill({ json: { boundary: fixtureBoundary } });
+      if (url.pathname === '/api/jurisdictions/coverage-city/city-coverage') {
+        coverageRequest = route.request().postDataJSON();
+        return route.fulfill({ json: { area: { ...fixtureCity, coverageRef: fixtureBoundary.id, coverageLabel: fixtureBoundary.label } } });
+      }
       if (url.pathname === '/api/reports/analytics') {
         analyticsRequests++;
         return analyticsAvailable
           ? route.fulfill({ json: { analytics } })
           : route.fulfill({ status: 503, json: { message: 'Analytics service unavailable' } });
+      }
+      if (url.pathname === '/api/reports/repair-evidence') {
+        if (url.searchParams.get('category') === 'water') {
+          const nextPage = url.searchParams.get('before') === 'water-2';
+          return route.fulfill({ json: {
+            reports: [{
+              _id: nextPage ? 'water-1' : 'water-2',
+              description: nextPage ? 'Earlier resolved water report' : 'Latest resolved water report',
+              photoUrl: '/src/assets/demo/road-before.webp', resolvedPhotoUrl: '/src/assets/demo/road-after.webp',
+              authorityId: { name: 'Ward 01', department: 'Water' },
+            }],
+            nextCursor: nextPage ? null : 'water-2',
+          } });
+        }
+        const categories = Object.entries({ pothole: 'Roads', streetlight: 'Electrical', water: 'Water', drainage: 'Drainage',
+          sanitation: 'Sanitation', tree: 'Parks and Trees', traffic_signal: 'Traffic Signals', stray_animals: 'Animal Services',
+          vandalism: 'Public Property', other: 'General' }).map(([id, department]) => ({ id, department,
+          logged: repairEvidenceReady && id === 'water' ? 1200 : 0,
+          proven: repairEvidenceReady && id === 'water' ? 48 : 0,
+        }));
+        return route.fulfill({ json: { categories } });
       }
       if (url.pathname === '/api/public/stats') {
         return publicStatsAvailable
@@ -794,6 +953,66 @@ test('live homepage and GIS show actual totals or unavailable states, with citiz
     await page.getByText('0 matching tickets', { exact: true }).waitFor();
     assert.equal(analyticsRequests, summaryRequestsBeforeSearch);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+
+    await page.goto(`${base}/admin/repair-evidence`);
+    await page.getByRole('heading', { name: 'Repair evidence' }).waitFor();
+    const proofList = page.getByRole('list', { name: 'Reports by issue type' });
+    await proofList.waitFor();
+    assert.equal(await proofList.getByRole('heading').count(), 10);
+    assert.equal(await proofList.getByRole('button', { name: /View before and after/ }).count(), 0);
+    await proofList.getByText('0 logged', { exact: true }).first().waitFor();
+    repairEvidenceReady = true;
+    await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+    await proofList.getByText('1,200 logged', { exact: true }).waitFor();
+    await proofList.getByText('48 with both photos', { exact: true }).waitFor();
+    await page.getByRole('checkbox', { name: 'Only show issue types with photos' }).check();
+    assert.equal(await proofList.getByRole('heading').count(), 1);
+    const viewProof = proofList.getByRole('button', { name: /View before and after · Water Leak/i });
+    await viewProof.click();
+    await page.getByRole('heading', { name: 'Latest resolved water report' }).waitFor();
+    assert.equal(await page.getByRole('link', { name: 'Open report' }).getAttribute('href'), '/admin?ticket=water-2');
+    await page.getByRole('img', { name: 'Before repair', exact: true }).waitFor();
+    await page.getByRole('img', { name: 'After repair', exact: true }).waitFor();
+    const fullPhoto = page.getByRole('button', { name: 'View full photo (After repair)' });
+    await fullPhoto.click();
+    const photoDialog = page.getByRole('dialog', { name: 'After repair' });
+    await photoDialog.getByRole('img', { name: 'After repair' }).waitFor();
+    await page.keyboard.press('Escape');
+    await photoDialog.waitFor({ state: 'hidden' });
+    const photoPages = page.getByRole('navigation', { name: 'Photo gallery pages' });
+    await photoPages.getByRole('button', { name: 'Next page', exact: true }).click();
+    await page.getByRole('heading', { name: 'Earlier resolved water report' }).waitFor();
+    assert.equal(await photoPages.getByRole('button', { name: 'Next page', exact: true }).isDisabled(), true);
+    await photoPages.getByRole('button', { name: 'Previous page', exact: true }).click();
+    await page.getByRole('heading', { name: 'Latest resolved water report' }).waitFor();
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    if (process.env.FIXMYCITY_SCREENSHOTS) {
+      await mkdir(process.env.FIXMYCITY_SCREENSHOTS, { recursive: true });
+      await page.screenshot({ path: resolve(process.env.FIXMYCITY_SCREENSHOTS, 'repair-evidence-mobile.png'), animations: 'disabled' });
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.screenshot({ path: resolve(process.env.FIXMYCITY_SCREENSHOTS, 'repair-evidence-desktop.png'), animations: 'disabled' });
+    }
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`${base}/admin/areas`);
+    await page.getByRole('button', { name: 'Local Body A', exact: true }).click();
+    await page.getByRole('button', { name: 'Set city coverage' }).click();
+    const coverage = page.getByRole('dialog', { name: 'Set city coverage' });
+    await coverage.getByRole('searchbox', { name: 'Find a city or town' }).press('Enter');
+    await coverage.getByRole('button', { name: 'Coverage fixture', exact: true }).click();
+    await coverage.locator('.leaflet-overlay-pane path').waitFor({ state: 'attached' });
+    await coverage.getByRole('button', { name: 'Use this boundary' }).click();
+    await page.getByText('City coverage active', { exact: true }).waitFor();
+    assert.deepEqual(coverageRequest, { reference: 'R9042' });
+    await page.getByRole('button', { name: 'Set city coverage' }).click();
+    await coverage.getByLabel('Or upload an approved city boundary (GeoJSON)').setInputFiles({
+      name: 'city.geojson',
+      mimeType: 'application/geo+json',
+      buffer: Buffer.from(JSON.stringify({ type: 'Feature', geometry: fixtureBoundary.geometry })),
+    });
+    await coverage.locator('.leaflet-overlay-pane path').waitFor({ state: 'attached' });
+    await coverage.getByRole('button', { name: 'Use this boundary' }).click();
+    await coverage.waitFor({ state: 'hidden' });
+    assert.deepEqual(coverageRequest, { geometry: fixtureBoundary.geometry });
   } finally {
     await browser?.close();
     await server.close();

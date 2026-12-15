@@ -2,8 +2,10 @@ const mongoose = require('mongoose');
 const Report = require('../models/Report');
 const Authority = require('../models/Authority');
 const User = require('../models/User');
-const { DEPARTMENTS } = require('../utils/departments');
+const { DEPARTMENTS, CATEGORY_DEPARTMENT } = require('../utils/departments');
+const { scopedTeamIds, scopedWards, scopedReportFilter } = require('../services/staffScope');
 const upload = require('../middleware/upload');
+const { fetchGeocoder, usesPublicGeocoder } = require('../services/geocoderService');
 const {
   uploadToCloudinary,
   deleteFromCloudinaryByUrl,
@@ -43,6 +45,7 @@ const fetchAdminPopulatedReport = (id) =>
   Report.findById(id)
     .populate('reporterId', 'name email phone isPhoneVerified isEmailVerified badges points')
     .populate('authorityId', 'name department')
+    .populate('municipalityId', 'name')
     .populate('statusHistory.changedBy', 'name role')
     .populate('statusHistory.actor', 'name role');
 
@@ -68,6 +71,7 @@ const sanitizeReportForPublic = (reportDoc, viewerId = null) => {
   delete obj.flags;
   delete obj.pointsAwardedOnCreate;
   delete obj.resolvedPointsAwarded;
+  delete obj.municipalityId;
 
   if (Array.isArray(obj.statusHistory)) {
     obj.statusHistory = obj.statusHistory.map((h) => ({
@@ -117,9 +121,14 @@ const emitReportEvent = (req, eventName, reportDoc) => {
   io.to('citizens').emit(eventName, publicPayload);
 };
 
-const assertAdminWardAccess = (req, report) => {
+const assertAdminWardAccess = async (req, report) => {
   const userWardId = getUserWardId(req.user);
   const reportWardId = report.authorityId?._id || report.authorityId;
+  if (req.staffScope) {
+    const ids = reportWardId ? await scopedTeamIds(req) : (await scopedWards(req)).municipalityId.$in;
+    const cityId = report.municipalityId?._id || report.municipalityId;
+    return ids.some((id) => String(id) === String(reportWardId || cityId || ''));
+  }
   if (
     req.user?.role === 'admin' &&
     userWardId &&
@@ -145,6 +154,7 @@ const CATEGORY_PRIORITY = {
 
 const VALID_CATEGORIES = Object.keys(CATEGORY_PRIORITY);
 const VALID_STATUSES = ['submitted', 'assigned', 'in_progress', 'resolved', 'rejected'];
+const EVIDENCE_PAGE_SIZE = 12;
 
 exports.sanitizeReportForPublic = sanitizeReportForPublic;
 
@@ -184,10 +194,10 @@ exports.createReport = async (req, res) => {
     return res.status(400).json({ success: false, message: 'Description cannot be empty.' });
   }
 
-  const { authority, department, reason } = await resolveAuthorityForLocation(lngNum, latNum, category);
+  const { authority, department, reason, municipalityId, cityName } = await resolveAuthorityForLocation(lngNum, latNum, category);
   // Retain evidence on both new tickets and reports merged within the same queue.
   const photoUrl = await uploadPhotoBuffer(req.file);
-  const duplicate = await findDuplicateReport(Report, lngNum, latNum, category, 50, authority?._id || null);
+  const duplicate = await findDuplicateReport(Report, lngNum, latNum, category, 50, authority?._id || null, municipalityId);
 
   if (duplicate) {
     const isSelfReport =
@@ -245,6 +255,8 @@ exports.createReport = async (req, res) => {
     ? `Sent to ${authority.name} (${authority.department})${['general_fallback', 'department_fallback'].includes(reason) ? ` because no ${department} team covers this spot` : ''}.`
     : reason === 'no_department'
       ? `Waiting for staff to pick a team. The ${department} and general teams do not cover this spot.`
+      : reason === 'ambiguous_area' ? 'Waiting for staff to check which local body covers this spot.'
+      : reason === 'city_queue' ? `Sent to the ${cityName} report queue for assignment.`
       : 'Waiting for staff to pick a team. No teams cover this spot yet.';
 
   const report = await Report.create({
@@ -255,6 +267,7 @@ exports.createReport = async (req, res) => {
     location: { type: 'Point', coordinates: [lngNum, latNum] },
     address: address ? String(address).trim().slice(0, 250) : '',
     authorityId: authority?._id || null,
+    municipalityId: municipalityId || null,
     status: authority ? 'assigned' : 'submitted',
     priority: CATEGORY_PRIORITY[category] || 'medium',
     pointsAwardedOnCreate: true,
@@ -304,8 +317,9 @@ exports.getNearbyReports = async (req, res) => {
   if (activeOnly === 'true') {
     query.status = { $in: ['submitted', 'assigned', 'in_progress'] };
     if (query.category) {
-      const { authority } = await resolveAuthorityForLocation(lngNum, latNum, query.category);
+      const { authority, municipalityId } = await resolveAuthorityForLocation(lngNum, latNum, query.category);
       query.authorityId = authority?._id || null;
+      if (!authority) query.municipalityId = municipalityId || null;
     }
   }
 
@@ -318,6 +332,18 @@ exports.getNearbyReports = async (req, res) => {
   res.json({ success: true, count: sanitized.length, reports: sanitized });
 };
 
+const categorySearchTerms = Object.entries({
+  pothole: ['potholes', 'गड्ढा', 'खड्डा'],
+  streetlight: ['streetlights', 'स्ट्रीटलाइट', 'पथदिवे'],
+  sanitation: ['garbage', 'waste', 'स्वच्छता', 'कचरा'],
+  water: ['leak', 'leaks', 'पानी', 'रिसाव', 'पाणी', 'गळती'],
+  drainage: ['drains', 'नाली', 'गटार', 'सांडपाणी'],
+  tree: ['trees', 'पेड़', 'झाडाची'],
+  traffic_signal: ['signals', 'सिग्नल', 'वाहतूक'],
+  stray_animals: ['animals', 'आवारा', 'भटकी', 'जनावरे'],
+  vandalism: ['तोड़फोड़', 'तोडफोड'],
+});
+
 async function addReportSearch(filter, value, staff = false) {
   if (typeof value !== 'string') return;
   const query = value.trim().slice(0, 100);
@@ -326,7 +352,7 @@ async function addReportSearch(filter, value, staff = false) {
     filter._id = new mongoose.Types.ObjectId(ticketId);
     return;
   }
-  const words = [...new Set(query.toLowerCase().split(/[\s,]+/).filter(Boolean))].slice(0, 5);
+  const words = [...new Set(query.toLowerCase().split(/[\s,/]+/).filter(Boolean))].slice(0, 5);
   if (!words.length) return;
   filter.$and = await Promise.all(words.map(async (word) => {
     const matcher = new RegExp(word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
@@ -338,6 +364,8 @@ async function addReportSearch(filter, value, staff = false) {
       { description: matcher }, { address: matcher }, { category: matcher },
       { reporterId: { $in: reporters } }, { authorityId: { $in: wards } },
     ];
+    const matchingCategories = categorySearchTerms.filter(([, terms]) => terms.includes(word)).map(([category]) => category);
+    if (matchingCategories.length) fields.push({ category: { $in: matchingCategories } });
     if (/^#?[a-f\d]{4,23}$/i.test(word)) {
       fields.push({ $expr: { $regexMatch: { input: { $toString: '$_id' }, regex: new RegExp(word.replace(/^#/, '') + '$', 'i') } } });
     }
@@ -414,6 +442,67 @@ exports.getMyReports = async (req, res) => {
   res.json({ success: true, count: sanitized.length, reports: sanitized });
 };
 
+exports.getRepairEvidence = async (req, res) => {
+  if (getUserWardId(req.user)) {
+    return res.status(403).json({ success: false, message: 'Repair evidence requires area administrator access.' });
+  }
+
+  const { wardId, since, category, before } = req.query;
+  const filter = { category: { $in: Object.keys(CATEGORY_DEPARTMENT) } };
+  if (category !== undefined && !VALID_CATEGORIES.includes(category)) {
+    return res.status(400).json({ success: false, message: 'Invalid report category.' });
+  }
+  if (before !== undefined && (!category || typeof before !== 'string' || !mongoose.isObjectIdOrHexString(before))) {
+    return res.status(400).json({ success: false, message: 'Invalid evidence page.' });
+  }
+  if (since !== undefined) {
+    const day = typeof since === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(since) ? new Date(`${since}T00:00:00.000Z`) : null;
+    if (!day || !Number.isFinite(day.getTime()) || day.toISOString().slice(0, 10) !== since) {
+      return res.status(400).json({ success: false, message: 'Choose a valid start date.' });
+    }
+    filter.createdAt = { $gte: new Date(`${since}T00:00:00+05:30`) };
+  }
+
+  const areaFilter = await scopedReportFilter(req);
+  if (areaFilter) Object.assign(filter, areaFilter);
+  if (wardId !== undefined) {
+    if (typeof wardId !== 'string' || !mongoose.isObjectIdOrHexString(wardId)) {
+      return res.status(400).json({ success: false, message: 'Choose a valid ward.' });
+    }
+    const wardObjectId = new mongoose.Types.ObjectId(wardId);
+    const allowedTeamIds = await scopedTeamIds(req);
+    if ((allowedTeamIds && !allowedTeamIds.some((id) => String(id) === wardId)) || !(await Authority.exists({ _id: wardObjectId, wardId: null }))) {
+      return res.status(404).json({ success: false, message: 'Ward not found in your area.' });
+    }
+    filter.authorityId = { $in: await Authority.distinct('_id', { $or: [{ _id: wardObjectId }, { wardId: wardObjectId }] }) };
+  }
+
+  const photoUrl = /^https?:\/\/\S+$/i;
+  const proof = { status: 'resolved', photoUrl, resolvedPhotoUrl: photoUrl };
+  if (category) {
+    const cursorFilter = before ? { _id: { $lt: new mongoose.Types.ObjectId(before) } } : {};
+    const matches = await Report.find({ ...filter, ...proof, category, ...cursorFilter })
+      .select('description photoUrl resolvedPhotoUrl resolvedAt')
+      .populate('authorityId', 'name department')
+      .sort({ _id: -1 }).limit(EVIDENCE_PAGE_SIZE + 1).lean();
+    const reports = matches.slice(0, EVIDENCE_PAGE_SIZE);
+    return res.json({ reports, nextCursor: matches.length > reports.length ? String(reports.at(-1)._id) : null });
+  }
+
+  const [counts] = await Report.aggregate([
+    { $match: filter },
+    { $facet: {
+      logged: [{ $group: { _id: '$category', count: { $sum: 1 } } }],
+      evidence: [{ $match: proof }, { $group: { _id: '$category', count: { $sum: 1 } } }],
+    } },
+  ]);
+  const logged = new Map(counts.logged.map(({ _id, count }) => [_id, count]));
+  const evidence = new Map(counts.evidence.map(({ _id, count }) => [_id, count]));
+  res.json({ categories: Object.entries(CATEGORY_DEPARTMENT).map(([id, department]) => ({
+    id, department, logged: logged.get(id) ?? 0, proven: evidence.get(id) ?? 0,
+  })) });
+};
+
 exports.getAllReports = async (req, res) => {
   const { status, category, authorityId, department, flagged, overdue, attention, q, sort, page = 1, limit = 100 } = req.query;
   if (status && !VALID_STATUSES.includes(status)) {
@@ -438,10 +527,11 @@ exports.getAllReports = async (req, res) => {
 
   const userWardId = getUserWardId(req.user);
   if (attention === 'true') {
-    if (req.user?.role !== 'admin' || userWardId) {
+    if ((!req.staffScope && req.user?.role !== 'admin') || userWardId) {
       return res.status(403).json({ success: false, message: 'Citywide access is required to view reports needing attention.' });
     }
-    const staffedTeamIds = await User.distinct('authorityId', { role: 'admin', authorityId: { $ne: null }, isSuspended: { $ne: true } });
+    const teams = await scopedTeamIds(req);
+    const staffedTeamIds = await User.distinct('authorityId', { role: 'admin', authorityId: teams ? { $in: teams } : { $ne: null }, isSuspended: { $ne: true } });
     filter.$nor = [{ status: { $in: ['resolved', 'rejected'] } }, { authorityId: { $in: staffedTeamIds } }];
   }
   if (userWardId) {
@@ -458,6 +548,8 @@ exports.getAllReports = async (req, res) => {
     filter.authorityId = { $in: teamIds };
   }
   await addReportSearch(filter, q, true);
+  const areaFilter = await scopedReportFilter(req);
+  if (areaFilter) (filter.$and ??= []).push(areaFilter);
 
   const pageNum = Math.max(1, parseInt(page, 10) || 1);
   const limitNum = Math.min(1000, Math.max(1, parseInt(limit, 10) || 100));
@@ -484,6 +576,7 @@ exports.getAllReports = async (req, res) => {
     const records = await query
       .populate('reporterId', 'name email phone isPhoneVerified isEmailVerified')
       .populate('authorityId', 'name department')
+      .populate('municipalityId', 'name')
       .populate('statusHistory.changedBy', 'name role')
       .populate('statusHistory.actor', 'name role');
     if (!ids) return records;
@@ -513,7 +606,9 @@ exports.getReportAnalytics = async (req, res) => {
     matchFilter.authorityId = new mongoose.Types.ObjectId(userWardId);
   }
 
-  const authFilter = userWardId ? { _id: userWardId } : {};
+  const regionalTeams = await scopedTeamIds(req);
+  if (regionalTeams) Object.assign(matchFilter, await scopedReportFilter(req));
+  const authFilter = regionalTeams ? { _id: { $in: regionalTeams } } : userWardId ? { _id: userWardId } : {};
   const overdueCutoff = new Date(Date.now() - 72 * 60 * 60 * 1000);
   const isOpenReport = { $not: [{ $in: ['$status', ['resolved', 'rejected']] }] };
   const now = new Date();
@@ -723,7 +818,7 @@ exports.updateStatus = async (req, res) => {
   const report = await Report.findById(req.params.id);
   if (!report) return res.status(404).json({ success: false, message: 'Report not found' });
 
-  if (!assertAdminWardAccess(req, report)) {
+  if (!(await assertAdminWardAccess(req, report))) {
     return res.status(403).json({
       success: false,
       message: 'This grievance belongs to a different municipal ward.',
@@ -890,7 +985,7 @@ exports.manageReport = async (req, res) => {
   const report = await Report.findById(req.params.id);
   if (!report) return res.status(404).json({ success: false, message: 'Report not found' });
 
-  if (!assertAdminWardAccess(req, report)) {
+  if (!(await assertAdminWardAccess(req, report))) {
     return res.status(403).json({
       success: false,
       message: 'This grievance belongs to a different municipal ward.',
@@ -905,6 +1000,9 @@ exports.manageReport = async (req, res) => {
     if (getUserWardId(req.user)) {
       return res.status(403).json({ success: false, message: 'Only a super admin can reassign wards.' });
     }
+    if (req.staffScope && !(await scopedTeamIds(req)).some((id) => String(id) === authorityId)) {
+      return res.status(403).json({ success: false, message: 'Choose a department team in your assigned area.' });
+    }
     if (!authorityId) {
       report.authorityId = null;
       changes.push('Unassigned from municipal zone');
@@ -918,6 +1016,8 @@ exports.manageReport = async (req, res) => {
       }
       nextAuthority = zone;
       report.authorityId = zone._id;
+      const ward = zone.wardId ? await Authority.findById(zone.wardId).select('municipalityId').lean() : zone;
+      report.municipalityId = ward?.municipalityId || null;
       if (report.status === 'submitted') {
         report.status = 'assigned';
       }
@@ -1051,7 +1151,7 @@ exports.clearFlags = async (req, res) => {
   const report = await Report.findById(req.params.id);
   if (!report) return res.status(404).json({ success: false, message: 'Report not found' });
 
-  if (!assertAdminWardAccess(req, report)) {
+  if (!(await assertAdminWardAccess(req, report))) {
     return res.status(403).json({
       success: false,
       message: 'This grievance belongs to a different municipal ward.',
@@ -1071,8 +1171,8 @@ exports.getReportById = async (req, res) => {
   const report = await fetchAdminPopulatedReport(req.params.id);
   if (!report) return res.status(404).json({ success: false, message: 'Not found' });
 
-  const isAdmin = req.user.role === 'admin';
-  if (isAdmin && !assertAdminWardAccess(req, report)) {
+  const isAdmin = req.user.role === 'admin' || Boolean(req.staffScope);
+  if (isAdmin && !(await assertAdminWardAccess(req, report))) {
     return res.status(403).json({
       success: false,
       message: 'This grievance belongs to a different municipal ward.',
@@ -1087,29 +1187,6 @@ exports.getReportById = async (req, res) => {
 
 const geocodeCache = new Map();
 const reverseGeocodeCache = new Map();
-const GEOCODER_BASE = process.env.GEOCODER_BASE_URL || 'https://nominatim.openstreetmap.org';
-const usesPublicGeocoder = new URL(GEOCODER_BASE).hostname === 'nominatim.openstreetmap.org';
-let nextGeocodeSlot = 0;
-
-async function fetchGeocoder(url) {
-  if (usesPublicGeocoder) {
-    const now = Date.now();
-    const slot = Math.max(now, nextGeocodeSlot);
-    if (slot - now > 3000) throw new Error('Geocoder is busy');
-    nextGeocodeSlot = slot + 1100;
-    if (slot > now) await new Promise((resolve) => setTimeout(resolve, slot - now));
-  }
-  const response = await fetch(url, {
-    headers: {
-      'User-Agent': process.env.GEOCODER_USER_AGENT || 'FixMyCity-CivicPlatform/1.0',
-      Accept: 'application/json',
-    },
-    signal: AbortSignal.timeout(6500),
-  });
-  if (!response.ok) throw new Error(`Geocoder returned ${response.status}`);
-  return response.json();
-}
-
 exports.searchLocations = async (req, res) => {
   if (req.query.autocomplete === 'true') {
     if (process.env.GEOCODER_ALLOW_AUTOCOMPLETE !== 'true' || usesPublicGeocoder) {
@@ -1129,10 +1206,11 @@ exports.searchLocations = async (req, res) => {
 
   try {
     const params = new URLSearchParams({
-      format: 'jsonv2', q: query, limit: '8', countrycodes: 'in',
-      viewbox: '72,22.2,81,15.5', 'accept-language': language,
+      format: 'jsonv2', limit: '8', countrycodes: 'in', 'accept-language': language,
     });
-    const data = await fetchGeocoder(`${GEOCODER_BASE}/search?${params}`);
+    if (/^[1-9]\d{5}$/.test(query)) params.set('postalcode', query);
+    else params.set('q', query);
+    const data = await fetchGeocoder(`/search?${params}`);
     if (!Array.isArray(data)) throw new Error('Invalid geocoder response');
     const results = data.map((d) => ({
       id: d.osm_type && d.osm_id ? `${d.osm_type}-${d.osm_id}` : d.place_id,
@@ -1169,7 +1247,7 @@ exports.reverseGeocode = async (req, res) => {
   }
 
   try {
-    const url = `${GEOCODER_BASE}/reverse?format=json&lat=${lat}&lon=${lng}&zoom=17`;
+    const url = `/reverse?format=json&lat=${lat}&lon=${lng}&zoom=17`;
     const data = await fetchGeocoder(url);
     const parts = [
       data?.address?.road,
@@ -1204,7 +1282,7 @@ exports.deleteReport = async (req, res) => {
   const isOwner = Boolean(report.reporterId && String(report.reporterId) === String(req.user._id));
 
   if (isAdmin) {
-    if (!assertAdminWardAccess(req, report)) {
+    if (!(await assertAdminWardAccess(req, report))) {
       return res.status(403).json({
         success: false,
         message: 'This grievance belongs to a different municipal ward.',

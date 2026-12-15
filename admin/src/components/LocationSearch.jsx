@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ChevronRight, MapPin } from 'lucide-react';
+import { ArrowRight, ChevronRight, LoaderCircle, MapPin } from 'lucide-react';
 import client from '../api/client';
 import { useLanguage } from '../context/LanguageContext';
 import { demoMode } from '../services/config';
@@ -7,7 +7,7 @@ import SearchField from './SearchField';
 
 const autocompleteAllowed = demoMode || import.meta.env.VITE_ADDRESS_AUTOCOMPLETE === 'true';
 
-export default function LocationSearch({ label, onSelect, inputRef, autocomplete = false, findLocal }) {
+export default function LocationSearch({ label, placeholder, onSelect, inputRef, autocomplete = false, findLocal, compact = false }) {
   const { lang, t } = useLanguage();
   const [query, setQuery] = useState('');
   const [results, setResults] = useState([]);
@@ -82,6 +82,7 @@ export default function LocationSearch({ label, onSelect, inputRef, autocomplete
   const submit = () => {
     if (!searching) void search(query);
   };
+  const actionLabel = t(searching ? 'locationSearch.searching' : 'locationSearch.find');
 
   return (
     <div className="min-w-0 space-y-2" aria-busy={searching} onKeyDown={(event) => {
@@ -92,11 +93,12 @@ export default function LocationSearch({ label, onSelect, inputRef, autocomplete
       if (event.key === 'Escape') changeQuery('');
     }}>
       <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2">
-        <SearchField label={label} placeholder={t('locationSearch.placeholder')} value={query}
+        <SearchField label={label} placeholder={placeholder || t('locationSearch.placeholder')} value={query}
           onChange={changeQuery} onSubmit={submit} inputRef={inputRef} maxLength={150} />
-        <button type="button" onClick={submit} disabled={searching}
+        <button type="button" onClick={submit} disabled={searching} aria-label={compact ? actionLabel : undefined}
+          title={compact ? actionLabel : undefined}
           className="civic-button civic-button--primary min-h-11 shrink-0 whitespace-nowrap disabled:opacity-60">
-          {t(searching ? 'locationSearch.searching' : 'locationSearch.find')}
+          {compact ? (searching ? <LoaderCircle size={16} className="motion-safe:animate-spin" aria-hidden="true" /> : <ArrowRight size={16} aria-hidden="true" />) : actionLabel}
         </button>
       </div>
       {feedback && <p role="status" className="rounded-lg bg-slate-50 px-3 py-2 text-sm text-slate-700">{t(feedback)}</p>}

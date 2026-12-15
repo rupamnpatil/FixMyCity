@@ -1,5 +1,5 @@
 const router = require('express').Router();
-const { protect, authorize, requireSuperAdmin } = require('../middleware/auth');
+const { protectScoped, authorize, requireSuperAdmin } = require('../middleware/auth');
 const {
   createAuthority,
   getAllAuthorities,
@@ -8,10 +8,11 @@ const {
   locateAuthority,
 } = require('../controllers/authorityController');
 
-router.post('/', protect, authorize('admin'), requireSuperAdmin, createAuthority);
-router.get('/', protect, getAllAuthorities);
-router.get('/locate', protect, locateAuthority);
-router.patch('/:id', protect, authorize('admin'), requireSuperAdmin, updateAuthority);
-router.delete('/:id', protect, authorize('admin'), requireSuperAdmin, deleteAuthority);
+const manageWards = (req, res, next) => req.staffScope?.type === 'municipality' ? next() : requireSuperAdmin(req, res, next);
+router.post('/', protectScoped, authorize('admin'), manageWards, createAuthority);
+router.get('/', protectScoped, getAllAuthorities);
+router.get('/locate', protectScoped, locateAuthority);
+router.patch('/:id', protectScoped, authorize('admin'), manageWards, updateAuthority);
+router.delete('/:id', protectScoped, authorize('admin'), requireSuperAdmin, deleteAuthority);
 
 module.exports = router;

@@ -16,6 +16,7 @@ const authorityRoutes = require('./routes/authorityRoutes');
 const userRoutes = require('./routes/userRoutes');
 const announcementRoutes = require('./routes/announcementRoutes');
 const notificationRoutes = require('./routes/notificationRoutes');
+const jurisdictionRoutes = require('./routes/jurisdictionRoutes');
 
 const app = express();
 const REQUEST_TIMEOUT_MS = parseInt(process.env.REQUEST_TIMEOUT_MS, 10) || 30000;
@@ -126,6 +127,7 @@ app.use('/api/authorities', authorityRoutes);
 app.use('/api/users', userRoutes);
 app.use('/api/announcements', announcementRoutes);
 app.use('/api/notifications', notificationRoutes);
+app.use('/api/jurisdictions', jurisdictionRoutes);
 
 app.use((req, res) =>
   res.status(404).json({ success: false, message: 'Route not found' })

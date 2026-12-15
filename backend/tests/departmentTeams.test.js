@@ -1,6 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const Authority = require('../src/models/Authority');
+const Jurisdiction = require('../src/models/Jurisdiction');
 const Report = require('../src/models/Report');
 const User = require('../src/models/User');
 const { createAuthority } = require('../src/controllers/authorityController');
@@ -13,6 +14,10 @@ const electricalId = '507f1f77bcf86cd799439013';
 const otherWard = '507f1f77bcf86cd799439014';
 const boundary = { type: 'Polygon', coordinates: [[[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]]] };
 const ward = { _id: wardId, name: 'Ward 01', department: 'Roads', boundary };
+
+test.beforeEach((t) => {
+  t.mock.method(Jurisdiction, 'find', () => ({ select: () => ({ limit: () => ({ lean: async () => [] }) }) }));
+});
 
 test('a department team inherits a ward boundary and the same department cannot be added twice', async (t) => {
   t.mock.method(Authority, 'findOne', (filter) => {

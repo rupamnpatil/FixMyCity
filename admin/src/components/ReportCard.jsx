@@ -11,6 +11,7 @@ export default function ReportCard({ report, onClick, active }) {
     ? `${coordinates[1].toFixed(4)}°, ${coordinates[0].toFixed(4)}°`
     : null);
   const age = getTicketAge(report.createdAt, report.status, t);
+  const queueName = report.authorityId?.name || report.municipalityId?.name;
   const votes = report.upvoteCount ?? report.upvotes?.length ?? 0;
   const verified = report.reporterId?.isEmailVerified || report.reporterId?.isPhoneVerified;
 
@@ -48,9 +49,9 @@ export default function ReportCard({ report, onClick, active }) {
         <span className="atlas-muted flex min-w-0 items-center gap-1.5 text-xs">
           <span className="min-w-0 truncate">{report.reporterId?.name || t('staff.citizenShort')}</span>
           {verified && <ShieldCheck size={13} className="shrink-0 text-emerald-700" aria-label={t('staff.verified')} />}
-          {report.authorityId?.name && (
-            <span className="min-w-0 truncate" title={report.authorityId.name}>
-              <span aria-hidden="true">· </span>{report.authorityId.name}
+          {queueName && (
+            <span className="min-w-0 truncate" title={queueName}>
+              <span aria-hidden="true">· </span>{queueName}
             </span>
           )}
         </span>

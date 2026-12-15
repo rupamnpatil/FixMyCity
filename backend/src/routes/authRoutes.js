@@ -12,7 +12,7 @@ const {
   sendOtp,
   verifyOtp,
 } = require('../controllers/authController');
-const { protect } = require('../middleware/auth');
+const { protect, protectScoped } = require('../middleware/auth');
 
 const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
@@ -40,8 +40,8 @@ router.post('/register', authLimiter, register);
 router.post('/login', authLimiter, login);
 router.post('/forgot-password', otpLimiter, forgotPassword);
 router.post('/reset-password', authLimiter, resetPassword);
-router.get('/me', protect, me);
-router.post('/logout-all', protect, logoutAll);
+router.get('/me', protectScoped, me);
+router.post('/logout-all', protectScoped, logoutAll);
 router.post('/send-email-otp', protect, otpLimiter, sendEmailOtp);
 router.post('/verify-email-otp', protect, otpLimiter, verifyEmailOtp);
 router.post('/send-otp', protect, otpLimiter, sendOtp);

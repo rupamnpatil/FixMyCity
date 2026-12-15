@@ -31,6 +31,14 @@ const announcementSchema = new mongoose.Schema(
     },
     expiresAt: { type: Date, default: null },
     emailDelivery: { type: emailDeliverySchema, select: false },
+    emailStatus: {
+      type: new mongoose.Schema({
+        state: { type: String, enum: ['queued', 'complete', 'expired'], required: true },
+        accepted: { type: Number, default: 0 },
+        failed: { type: Number, default: 0 },
+      }, { _id: false }),
+      select: false,
+    },
   },
   { timestamps: true }
 );

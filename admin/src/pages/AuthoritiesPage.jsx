@@ -69,6 +69,7 @@ export default function AuthoritiesPage() {
   const { user } = useAuth();
   const { showToast, confirm } = useToast();
   const isWardOfficer = Boolean(user?.authorityId);
+  const localAdmin = Boolean(user?.jurisdictionId);
 
   const [authorities, setAuthorities] = useState([]);
   const [departments, setDepartments] = useState(existingDepartments);
@@ -157,7 +158,7 @@ export default function AuthoritiesPage() {
     setParentWard(null);
     setEditingId(auth._id);
     setSelectedId(auth._id);
-    setName(auth.name);
+    setName(auth.wardLabel || auth.name);
     setDepartment(auth.department);
     setInputMode('draw');
     const latLngs = geoJsonToLatLngs(auth.boundary);
@@ -285,6 +286,11 @@ export default function AuthoritiesPage() {
     return found ? geoJsonToLatLngs(found.boundary) : null;
   }, [selectedId, authorities]);
 
+  const showMap = () => {
+    mapRef.current?.focus({ preventScroll: true });
+    mapRef.current?.scrollIntoView({ block: 'start' });
+  };
+
   if (isWardOfficer) {
     return (
       <div className="h-full flex items-center justify-center bg-[#F4F6F9] p-6">
@@ -300,10 +306,12 @@ export default function AuthoritiesPage() {
   }
 
   return (
-    <div className="atlas-wards flex h-full flex-col overflow-y-auto lg:flex-row lg:overflow-hidden">
-      <aside className="atlas-wards-sidebar w-full shrink-0 space-y-4 border-b bg-white p-4 lg:overflow-y-auto lg:border-r lg:border-b-0">
-        <h1 className="civic-page-heading">{t('staff.teams')}</h1>
-        <p className="civic-subtitle text-sm">{t('staff.wardIntro')}</p>
+    <div className="atlas-wards admin-ward-workspace flex h-full flex-col overflow-y-auto lg:flex-row lg:overflow-hidden">
+      <aside className="atlas-wards-sidebar civic-panel w-full shrink-0 space-y-4 p-4 lg:overflow-y-auto">
+        <header className="admin-ward-header">
+          <h1 className="civic-page-heading">{t('staff.teams')}</h1>
+          <p className="civic-subtitle mt-1 text-sm">{t('staff.wardIntro')}</p>
+        </header>
         {loadFailed && <p role="alert" className="rounded-xl bg-rose-50 p-3 text-sm text-rose-800">
           {t('staff.teamsLoadError')}{' '}<button className="font-semibold underline" type="button" onClick={fetchAuthorities}>{t('myReports.retry')}</button>
         </p>}
@@ -328,6 +336,7 @@ export default function AuthoritiesPage() {
             <input
               type="text"
               id="coverage-name"
+              maxLength={120}
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder={t('staff.wardNameExample')}
@@ -405,7 +414,7 @@ export default function AuthoritiesPage() {
                   <X className="w-3 h-3" /> Clear
                 </button>
               </div>
-              <button type="button" onClick={() => mapRef.current?.scrollIntoView({ block: 'start' })} className="civic-button civic-button--secondary lg:hidden">
+              <button type="button" onClick={showMap} className="civic-button civic-button--secondary lg:hidden">
                 <MapPin size={16} aria-hidden="true" /> {t('staff.goToMap')}
               </button>
             </div>
@@ -475,6 +484,9 @@ export default function AuthoritiesPage() {
               onClick={() => testing ? closeTest() : setMode('test')}>
               <Compass size={16} aria-hidden="true" /> {testing ? t('staff.closeTest') : t('staff.testRouting')}
             </button>
+            <button type="button" onClick={showMap} className="civic-button civic-button--secondary lg:hidden">
+              <MapPin size={16} aria-hidden="true" /> {t('staff.goToMap')}
+            </button>
           </div>
           {!testing && <>
             <section aria-label={t('staff.wardList')} className="space-y-2">
@@ -517,11 +529,11 @@ export default function AuthoritiesPage() {
                         {Number.isInteger(team.openReportCount) && <span>{t(team.openReportCount === 1 ? 'staff.openReportOne' : 'staff.openReportMany', { count: team.openReportCount })}</span>}
                       </div>
                       <Link className="inline-flex min-h-9 items-center text-sm font-semibold text-teal-800 underline"
-                        to={`/admin/super/users?team=${encodeURIComponent(team._id)}`}>{t('staff.assignOfficers')}</Link>
+                        to={`/admin/${localAdmin ? 'areas' : 'super/users'}?team=${encodeURIComponent(team._id)}`}>{t('staff.assignOfficers')}</Link>
                     </div>
-                    <button type="button" aria-label={t(team.wardId ? 'staff.removeDepartment' : 'staff.removeWard')} className="atlas-team-delete" onClick={() => handleDelete(team)}>
+                    {!localAdmin && <button type="button" aria-label={t(team.wardId ? 'staff.removeDepartment' : 'staff.removeWard')} className="atlas-team-delete" onClick={() => handleDelete(team)}>
                       <Trash2 size={16} aria-hidden="true" />
-                    </button>
+                    </button>}
                   </article>
                 ))}
               </div>
@@ -534,7 +546,7 @@ export default function AuthoritiesPage() {
         </>}
       </aside>
 
-      <div ref={mapRef} className="atlas-ward-map flex min-w-0 flex-1 flex-col">
+      <section ref={mapRef} tabIndex={-1} aria-label={t('staff.wardSearch')} className="atlas-ward-map civic-panel flex min-w-0 flex-1 flex-col overflow-hidden">
         <div className="atlas-ward-map-tools">
           {testing && <div className="min-w-0 space-y-2">
             <h2 className="text-base font-bold">{t('staff.routeQuestion')}</h2>
@@ -565,7 +577,10 @@ export default function AuthoritiesPage() {
           </div>}
           {editing && inputMode === 'draw' && <p className="text-sm font-semibold" aria-live="polite">{t('staff.boundaryPoints', { count: drawPoints.length })}</p>}
           <div className="w-full max-w-sm">
-            <LocationSearch label={t('staff.wardSearch')} onSelect={(result) => setSearchFly({ lat: result.lat, lng: result.lng })} />
+            <LocationSearch label={t('staff.wardSearch')} onSelect={({ lat, lng }) => {
+              setSearchFly({ lat, lng });
+              if (testing) selectTestPoint(lat, lng);
+            }} />
           </div>
         </div>
         {testing && testingRoute && <p role="status" className="px-4 py-2 text-sm">{t('staff.checking')}</p>}
@@ -583,7 +598,7 @@ export default function AuthoritiesPage() {
                     <p>{t('staff.coveringTeam', { dept: getDepartmentLabel(locateResult.routing.department) })}</p>
                   )}
                   {locateResult.routing?.activeOfficers === 0 ? (
-                    <p className="text-amber-900">{t('staff.noStaff')} <Link to={`/admin/super/users?team=${encodeURIComponent(locateResult.authority._id)}`} className="font-bold underline">{t('staff.assign')}</Link></p>
+                    <p className="text-amber-900">{t('staff.noStaff')} <Link to={`/admin/${localAdmin ? 'areas' : 'super/users'}?team=${encodeURIComponent(locateResult.authority._id)}`} className="font-bold underline">{t('staff.assign')}</Link></p>
                   ) : Number.isInteger(locateResult.routing?.activeOfficers) && (
                     <p>{t(locateResult.routing.activeOfficers === 1 ? 'staff.officerOne' : 'staff.officerMany', { count: locateResult.routing.activeOfficers })}</p>
                   )}
@@ -593,10 +608,13 @@ export default function AuthoritiesPage() {
               <>
                 <AlertTriangle size={17} className="mt-0.5 shrink-0 text-amber-700" aria-hidden="true" />
                 <div>
-                  <p className="font-bold">{t('staff.manual')}</p>
-                  <p>{locateResult.routing?.reason === 'no_department'
-                    ? t('staff.noCoverage', { dept: getDepartmentLabel(locateResult.routing.department) })
-                    : t('staff.noTeam')}</p>
+                  <p className="font-bold">{locateResult.routing?.cityName || t('staff.manual')}</p>
+                  <p>{t({
+                    no_department: 'staff.noCoverage',
+                    ambiguous_area: 'staff.routingConflict',
+                    outside_coverage: 'staff.noTeam',
+                    city_queue: 'staff.cityQueue',
+                  }[locateResult.routing?.reason] || 'staff.noTeam', { dept: getDepartmentLabel(locateResult.routing?.department) })}</p>
                 </div>
               </>
             )}
@@ -687,7 +705,7 @@ export default function AuthoritiesPage() {
         {editing && inputMode === 'draw' && <button type="submit" form="ward-setup-form" disabled={submitting || drawPoints.length < 3} className="civic-button civic-button--primary m-3 justify-center lg:hidden">
           {t(submitting ? 'staff.savingWard' : editingId ? 'staff.saveWard' : 'staff.createWard')}
         </button>}
-      </div>
+      </section>
     </div>
   );
 }

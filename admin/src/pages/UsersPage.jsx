@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useMemo } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   Users,
   ShieldCheck,
@@ -192,23 +192,27 @@ export default function UsersPage() {
   }
 
   return (
-    <div className="h-full overflow-y-auto p-4 sm:p-6">
-      <div className="max-w-6xl mx-auto space-y-5">
-        <h1 className="civic-page-heading">{t('staff.people')}</h1>
-        <div className="flex items-center justify-between flex-wrap gap-3">
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-3 flex-1">
-            <SummaryTile icon={Users} label={t('staff.accounts')} value={stats.total} tone="navy" />
-            <SummaryTile icon={CheckCircle2} label={t('staff.verified')} value={stats.verified} tone="emerald" />
-            <SummaryTile icon={ShieldCheck} label={t('staff.officers')} value={stats.admins} tone="teal" />
-            <SummaryTile icon={UserX} label={t('staff.suspended')} value={stats.suspended} tone="rose" />
+    <div className="admin-page">
+      <div className="admin-page-inner">
+        <header className="admin-page-heading">
+          <div>
+            <h1 className="civic-page-heading">{t('staff.people')}</h1>
+            <p className="civic-subtitle mt-1">{t('staff.peopleIntro')}</p>
           </div>
           <button
             onClick={() => setShowOfficerForm((v) => !v)}
+            aria-expanded={showOfficerForm}
             className="civic-button civic-button--primary shrink-0"
           >
             {showOfficerForm ? <X className="w-4 h-4" /> : <UserPlus className="w-4 h-4" />}
             <span>{showOfficerForm ? t('staff.closeForm') : t('staff.staffAdd')}</span>
           </button>
+        </header>
+        <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+          <SummaryTile icon={Users} label={t('staff.accounts')} value={stats.total} tone="navy" />
+          <SummaryTile icon={CheckCircle2} label={t('staff.verified')} value={stats.verified} tone="emerald" />
+          <SummaryTile icon={ShieldCheck} label={t('staff.officers')} value={stats.admins} tone="teal" />
+          <SummaryTile icon={UserX} label={t('staff.suspended')} value={stats.suspended} tone="rose" />
         </div>
 
         {showOfficerForm && (
@@ -216,12 +220,13 @@ export default function UsersPage() {
             onSubmit={handleCreateOfficer}
             className="bg-white border border-slate-200 rounded-xl p-5 shadow-xs space-y-4"
           >
-            <h2 className="text-xs font-extrabold uppercase tracking-wider text-[#0B1F3A]">
+            <h2 className="text-base font-bold">
               {t('staff.staffCreate')}
             </h2>
             <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
               <input
                 type="text"
+                aria-label={t('areas.staff_name')}
                 placeholder="Officer Full Name"
                 value={officerName}
                 onChange={(e) => setOfficerName(e.target.value)}
@@ -230,6 +235,7 @@ export default function UsersPage() {
               />
               <input
                 type="email"
+                aria-label={t('areas.staff_email')}
                 placeholder="Official Email"
                 value={officerEmail}
                 onChange={(e) => setOfficerEmail(e.target.value)}
@@ -238,6 +244,8 @@ export default function UsersPage() {
               />
               <input
                 type="password"
+                aria-label={t('areas.staff_password')}
+                autoComplete="new-password"
                 placeholder="Temporary Password (min 8 chars)"
                 value={officerPassword}
                 onChange={(e) => setOfficerPassword(e.target.value)}
@@ -346,7 +354,7 @@ export default function UsersPage() {
                           >
                             {u.role}
                           </span>
-                          {u.role === 'admin' && !isSelf && (
+                          {u.role === 'admin' && !isSelf && !u.jurisdictionId && (
                             <select
                               aria-label={t('staff.selectDepartmentTeam')}
                               value={u.authorityId?._id || ''}
@@ -387,7 +395,8 @@ export default function UsersPage() {
                           )}
                         </td>
                         <td className="py-3 px-4 text-right space-x-1.5">
-                          {!isSelf && (
+                          {u.jurisdictionId && <Link to="/admin/areas" className="font-semibold text-teal-800 underline">{t('areas.areaNav')}</Link>}
+                          {!isSelf && !u.jurisdictionId && (
                             <>
                               <button
                                 onClick={() => handleToggleSuspend(u)}

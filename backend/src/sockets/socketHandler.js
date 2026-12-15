@@ -35,13 +35,13 @@ const initSocket = (io) => {
 
     socket.join(`user:${user._id}`);
 
-    if (user.role === 'admin') {
+    if (user.role === 'admin' && !user.jurisdictionId) {
       if (user.authorityId) {
         socket.join(`admins:ward:${user.authorityId}`);
       } else {
         socket.join('admins:global');
       }
-    } else {
+    } else if (user.role === 'citizen') {
       socket.join('citizens');
     }
 

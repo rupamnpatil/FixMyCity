@@ -1,13 +1,13 @@
 const router = require('express').Router();
-const { protect, authorize } = require('../middleware/auth');
+const { protectScoped, authorize } = require('../middleware/auth');
 const {
   createAnnouncement,
   getAnnouncements,
   deleteAnnouncement,
 } = require('../controllers/announcementController');
 
-router.post('/', protect, authorize('admin'), createAnnouncement);
-router.get('/', protect, getAnnouncements);
-router.delete('/:id', protect, authorize('admin'), deleteAnnouncement);
+router.post('/', protectScoped, authorize('admin'), createAnnouncement);
+router.get('/', protectScoped, getAnnouncements);
+router.delete('/:id', protectScoped, authorize('admin'), deleteAnnouncement);
 
 module.exports = router;
