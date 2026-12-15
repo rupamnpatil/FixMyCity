@@ -4,7 +4,7 @@ const Announcement = require('../src/models/Announcement');
 const Authority = require('../src/models/Authority');
 const User = require('../src/models/User');
 const { register, serializeUser } = require('../src/controllers/authController');
-const { createAnnouncement } = require('../src/controllers/announcementController');
+const { createAnnouncement, getAnnouncements } = require('../src/controllers/announcementController');
 const { getMyResidence, updateMyResidence } = require('../src/controllers/userController');
 const { processAnnouncementEmails } = require('../src/services/announcementEmailService');
 const email = require('../src/services/emailService');
@@ -92,6 +92,8 @@ test('ward staff can queue email only for their assigned ward and citywide email
   assert.equal(saved.authorityId, wardId);
   assert.equal(saved.emailDelivery.wardName, 'Market Ward');
   assert.equal(scoped.body.announcement.emailDelivery, undefined);
+  assert.equal(scoped.body.announcement.emailStatus, undefined);
+  assert.deepEqual(saved.emailStatus, { state: 'queued' });
   await call(createAnnouncement, { body });
   assert.equal(saved.emailDelivery, undefined);
   await call(createAnnouncement, { body: { ...body, sendCitywideEmail: true } });
@@ -128,7 +130,32 @@ test('a department alert emails verified subscribers in its parent ward without 
   await processAnnouncementEmails();
   assert.equal(send.mock.callCount(), 1);
   assert.equal(send.mock.calls[0].arguments[0].to, 'resident@example.com');
+  assert.ok(update.mock.calls.some(({ arguments: [, changes] }) => changes.$inc?.['emailStatus.accepted'] === 1));
+  assert.equal(update.mock.calls.at(-1).arguments[1].$set['emailStatus.state'], 'complete');
   assert.deepEqual(update.mock.calls.at(-1).arguments[1].$unset, { emailDelivery: 1 });
+});
+
+test('staff can check email processing while residents see only published alerts', async (t) => {
+  const status = { state: 'complete', accepted: 2, failed: 1 };
+  t.mock.method(email, 'isEmailGatewayConfigured', () => true);
+  t.mock.method(Announcement, 'find', () => {
+    let includeStatus = false;
+    return {
+      populate() { return this; }, sort() { return this; }, limit() { return this; },
+      select(field) { assert.equal(field, '+emailStatus'); includeStatus = true; return this; },
+      then(resolve) { resolve([includeStatus ? { _id: noticeId, emailStatus: status } : { _id: noticeId }]); },
+    };
+  });
+  const staff = await call(getAnnouncements, { user: { role: 'admin' }, query: {} });
+  assert.equal(staff.body.emailAvailable, true);
+  assert.deepEqual(staff.body.announcements[0].emailStatus, status);
+  const regional = await call(getAnnouncements, {
+    user: { role: 'regional_admin' }, staffScope: { type: 'municipality', _id: otherWard }, scopedTeams: [wardId], query: {},
+  });
+  assert.deepEqual(regional.body.announcements[0].emailStatus, status);
+  const resident = await call(getAnnouncements, { user: { role: 'citizen' }, query: {} });
+  assert.equal(resident.body.emailAvailable, undefined);
+  assert.equal(resident.body.announcements[0].emailStatus, undefined);
 });
 
 test('the alert email uses the ward label and links to private residence settings', async (t) => {

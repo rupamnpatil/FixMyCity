@@ -85,7 +85,7 @@ exports.isEmailGatewayConfigured = isEmailGatewayConfigured;
 exports.sendAnnouncementEmail = ({ to, notice, recipientId }) => {
   const portal = (process.env.CLIENT_URL || '').split(',').map((value) => value.trim())
     .find((value) => /^https:\/\/[^/\s]+\/?$/i.test(value))?.replace(/\/$/, '');
-  const area = notice.emailDelivery.wardName || 'Citywide';
+  const area = notice.emailDelivery.wardName || 'all configured wards';
   const title = notice.title.replace(/[\r\n\u2028\u2029]+/g, ' ');
   const priority = notice.priority === 'urgent' ? 'Urgent alert' : 'Local alert';
   const expiry = notice.expiresAt && new Intl.DateTimeFormat('en-IN', {

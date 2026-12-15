@@ -18,6 +18,7 @@ const {
   resolveAuthorityForLocation,
 } = require('../src/services/routingService');
 const Authority = require('../src/models/Authority');
+const Jurisdiction = require('../src/models/Jurisdiction');
 const User = require('../src/models/User');
 const Report = require('../src/models/Report');
 const { protect } = require('../src/middleware/auth');
@@ -116,6 +117,12 @@ test('report search matches separate terms before pagination and keeps ward and 
   assert.equal(adminFilter.authorityId, wardId);
   assert.equal(adminFilter.$and[0].$or.at(-1).$expr.$regexMatch.regex.source, '00000001$');
   assert.deepEqual(users.mock.calls[2].arguments[0].$or[1], { phone: /#00000001/i });
+
+  await reportController.getAllReports({ user: { authorityId: wardId }, query: { q: 'market garbage' } }, makeRes());
+  const categoryFilter = reportFind.mock.calls[2].arguments[0];
+  assert.equal(categoryFilter.authorityId, wardId);
+  assert.deepEqual(categoryFilter.$and[0].$or[1], { address: /market/i });
+  assert.deepEqual(categoryFilter.$and[1].$or.at(-1), { category: { $in: ['sanitation'] } });
 });
 
 test('location lookup distinguishes provider failures from an empty result', async (t) => {
@@ -127,12 +134,18 @@ test('location lookup distinguishes provider failures from an empty result', asy
   assert.equal(url.searchParams.get('countrycodes'), 'in');
   assert.equal(url.searchParams.get('accept-language'), 'mr');
   assert.equal(url.searchParams.has('bounded'), false);
+  assert.equal(url.searchParams.has('viewbox'), false);
 
   fetch.mock.mockImplementation(async () => ({ ok: true, json: async () => [] }));
   const empty = makeRes();
   await reportController.searchLocations({ query: { q: 'Palghar test lookup', lang: 'mr' } }, empty);
   assert.equal(empty.statusCode, 200);
   assert.deepEqual(empty.body.results, []);
+
+  await reportController.searchLocations({ query: { q: '400001' } }, makeRes());
+  const pinUrl = new URL(fetch.mock.calls.at(-1).arguments[0]);
+  assert.equal(pinUrl.searchParams.get('postalcode'), '400001');
+  assert.equal(pinUrl.searchParams.has('q'), false);
 });
 
 test('seed.js aborts safely when NODE_ENV=production or confirmation flag is missing', () => {
@@ -355,7 +368,8 @@ test('an officer with a missing ward cannot access protected routes', async (t) 
   assert.equal(res.statusCode, 403);
 });
 
-test('routingService prefers matching department and smaller zone area when polygons overlap', async () => {
+test('routingService prefers matching department and smaller zone area when polygons overlap', async (t) => {
+  t.mock.method(Jurisdiction, 'find', () => ({ select: () => ({ limit: () => ({ lean: async () => [] }) }) }));
   const smallSquare = [[[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]]];
   const hugeSquare = [[[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]]];
   assert.equal(computePolygonArea(smallSquare), 1);
@@ -376,6 +390,7 @@ test('routingService prefers matching department and smaller zone area when poly
 });
 
 test('routing uses General intake or manual review when the requested department has no coverage', async (t) => {
+  t.mock.method(Jurisdiction, 'find', () => ({ select: () => ({ limit: () => ({ lean: async () => [] }) }) }));
   const water = { _id: 'water', department: 'Water' };
   const general = { _id: 'general', department: 'General' };
   let matches = [water, general];

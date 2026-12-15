@@ -1,4 +1,5 @@
 const Authority = require('../models/Authority');
+const Jurisdiction = require('../models/Jurisdiction');
 const { CATEGORY_DEPARTMENT, departmentPriority } = require('../utils/departments');
 
 /**
@@ -32,17 +33,31 @@ const resolveAuthorityForLocation = async (lng, lat, category = null, { includeM
   }).lean();
 
   const diagnostics = includeMatchingWards ? { matchingWards: (matches || []).map(({ _id, name }) => ({ _id, name })) } : {};
-  if (!matches?.length) return { authority: null, department, reason: 'outside_coverage', ...diagnostics };
-
-  const matchedWards = new Map(matches.map((ward) => [String(ward._id), ward]));
+  const linked = matches.filter(({ municipalityId }) => municipalityId);
+  const municipalities = new Set(linked.map(({ municipalityId }) => String(municipalityId)));
+  if (municipalities.size > 1) return { authority: null, department, reason: 'ambiguous_area', ...diagnostics };
+  if (!linked.length) {
+    const cities = await Jurisdiction.find({
+      type: 'municipality',
+      coverageBoundary: { $geoIntersects: { $geometry: point } },
+    }).select('_id name').limit(2).lean();
+    if (cities.length > 1) return { authority: null, department, reason: 'ambiguous_area', ...diagnostics };
+    if (cities.length === 1) return {
+      authority: null, department, reason: 'city_queue', municipalityId: cities[0]._id, cityName: cities[0].name, ...diagnostics,
+    };
+    if (!matches.length) return { authority: null, department, reason: 'outside_coverage', ...diagnostics };
+  }
+  const candidateWards = linked.length ? linked : matches;
+  const matchedWards = new Map(candidateWards.map((ward) => [String(ward._id), ward]));
   const teams = department ? await Authority.find({
-    wardId: { $in: matches.map(({ _id }) => _id) },
+    wardId: { $in: candidateWards.map(({ _id }) => _id) },
     department: { $in: priorities },
   }).lean() : [];
-  const ranked = [...matches, ...teams.filter((team) => matchedWards.has(String(team.wardId))).map((team) => ({
+  const ranked = [...candidateWards, ...teams.filter((team) => matchedWards.has(String(team.wardId))).map((team) => ({
     ...team,
     boundary: matchedWards.get(String(team.wardId)).boundary,
     wardName: matchedWards.get(String(team.wardId)).name,
+    municipalityId: matchedWards.get(String(team.wardId)).municipalityId,
   }))]
     .filter((entry) => !department || priorities.includes(entry.department))
     .sort((a, b) => {
@@ -56,7 +71,7 @@ const resolveAuthorityForLocation = async (lng, lat, category = null, { includeM
     : !department ? 'location'
     : authority.department === department ? 'matched_department'
     : authority.department === 'General' ? 'general_fallback' : 'department_fallback';
-  return { authority, department, reason, ...diagnostics };
+  return { authority, department, reason, ...(linked.length ? { municipalityId: linked[0].municipalityId } : {}), ...diagnostics };
 };
 
 exports.resolveAuthorityForLocation = resolveAuthorityForLocation;
@@ -67,10 +82,11 @@ exports.findAuthorityForLocation = async (lng, lat, category) =>
  * Check for an existing active duplicate report of the same category within `radiusMeters`.
  * Default radius increased to 50m to account for urban GPS drift.
  */
-exports.findDuplicateReport = async (Report, lng, lat, category, radiusMeters = 50, authorityId) => {
+exports.findDuplicateReport = async (Report, lng, lat, category, radiusMeters = 50, authorityId, municipalityId = null) => {
   return Report.findOne({
     category,
     ...(authorityId !== undefined && { authorityId }),
+    ...(authorityId === null && { municipalityId }),
     status: { $in: ['submitted', 'assigned', 'in_progress'] },
     location: {
       $near: {

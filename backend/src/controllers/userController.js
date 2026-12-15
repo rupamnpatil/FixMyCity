@@ -9,11 +9,12 @@ const { refreshUserBadges, BADGE_RULES } = require('../services/gamificationServ
 const { signToken, serializeUser, resetCodeFields, isValidNewPassword, PASSWORD_LENGTH_MESSAGE } = require('./authController');
 const { sanitizeReportForPublic } = require('./reportController');
 const disconnectUser = require('../sockets/disconnectUser');
+const { isNationalAdmin } = require('../services/staffScope');
 
 const escapeRegex = (str) => String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 exports.escapeRegex = escapeRegex;
-const STAFF_USER_FIELDS = 'name email phone role authorityId isSuspended isEmailVerified isPhoneVerified points';
+const STAFF_USER_FIELDS = 'name email phone role authorityId jurisdictionId isSuspended isEmailVerified isPhoneVerified points';
 
 /**
  * Anonymize user civic records while removing all personal PII and indexed vote/flag links.
@@ -202,8 +203,8 @@ exports.deleteMyAccount = async (req, res) => {
     });
   }
 
-  if (req.user.role === 'admin') {
-    const adminCount = await User.countDocuments({ role: 'admin', isSuspended: { $ne: true } });
+  if (isNationalAdmin(req.user)) {
+    const adminCount = await User.countDocuments({ role: 'admin', authorityId: null, jurisdictionId: null, isSuspended: { $ne: true } });
     if (adminCount <= 1) {
       return res.status(400).json({
         success: false,
@@ -233,9 +234,8 @@ exports.getAllUsers = async (req, res) => {
   const { role, search, status } = req.query;
   const filter = {};
 
-  if (role === 'citizen' || role === 'admin') {
-    filter.role = role;
-  }
+  if (role === 'citizen') filter.role = role;
+  if (role === 'admin') filter.role = { $in: ['admin', 'regional_admin'] };
   if (status === 'suspended') {
     filter.isSuspended = true;
   } else if (status === 'active') {
@@ -263,6 +263,7 @@ exports.getAllUsers = async (req, res) => {
   const countMap = new Map(reportCounts.map((r) => [String(r._id), r.count]));
   const enriched = users.map((u) => ({
     ...u,
+    role: u.role === 'regional_admin' ? 'admin' : u.role,
     reportCount: countMap.get(String(u._id)) || 0,
   }));
 
@@ -337,6 +338,7 @@ exports.updateUserByAdmin = async (req, res) => {
 
   const user = await User.findById(id);
   if (!user) return res.status(404).json({ success: false, message: 'User not found.' });
+  if (user.jurisdictionId || user.role === 'regional_admin') return res.status(400).json({ success: false, message: 'Manage delegated administrators in Areas and staff.' });
 
   const { isSuspended, role, authorityId } = req.body;
   let revokeTokens = false;
@@ -385,7 +387,7 @@ exports.deleteUserByAdmin = async (req, res) => {
       .json({ success: false, message: 'You cannot delete your own admin account here.' });
   }
 
-  const deleted = await User.findByIdAndDelete(id);
+  const deleted = await User.findOneAndDelete({ _id: id, jurisdictionId: null });
   if (!deleted) return res.status(404).json({ success: false, message: 'User not found.' });
 
   await Promise.all([anonymizeUserReportsAndInteractions(id), Notification.deleteMany({ userId: id })]);

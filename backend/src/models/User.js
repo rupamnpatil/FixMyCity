@@ -18,7 +18,7 @@ const userSchema = new mongoose.Schema(
       trim: true,
     },
     password: { type: String, required: true, minlength: 8, select: false },
-    role: { type: String, enum: ['citizen', 'admin'], default: 'citizen' },
+    role: { type: String, enum: ['citizen', 'admin', 'regional_admin'], default: 'citizen' },
     phone: { type: String, trim: true, default: '' },
     isPhoneVerified: { type: Boolean, default: false },
     phoneOtp: { type: String, default: null, select: false },
@@ -44,6 +44,9 @@ const userSchema = new mongoose.Schema(
       ref: 'Authority',
       default: null,
     },
+    jurisdictionId: { type: mongoose.Schema.Types.ObjectId, ref: 'Jurisdiction', default: null },
+    appointedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+    staffActions: { type: [{ actorId: mongoose.Schema.Types.ObjectId, action: String, at: Date }], select: false, default: undefined },
     fcmToken: { type: String, default: null },
     residence: { type: residenceSchema, select: false },
     // Gamification
@@ -54,6 +57,7 @@ const userSchema = new mongoose.Schema(
 );
 
 userSchema.index({ 'residence.wardId': 1, 'residence.emailAlerts': 1, role: 1, isEmailVerified: 1, _id: 1 });
+userSchema.index({ jurisdictionId: 1, role: 1 });
 
 userSchema.pre('save', async function () {
   if (!this.isModified('password')) return;

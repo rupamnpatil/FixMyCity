@@ -1,5 +1,5 @@
 const router = require('express').Router();
-const { protect, authorize, requireSuperAdmin } = require('../middleware/auth');
+const { protect, protectScoped, authorize, requireSuperAdmin } = require('../middleware/auth');
 const {
   getMyStats,
   getLeaderboard,
@@ -21,7 +21,7 @@ router.get('/me/residence', protect, authorize('citizen'), getMyResidence);
 router.put('/me/residence', protect, authorize('citizen'), updateMyResidence);
 router.patch('/me', protect, updateMe);
 router.post('/me/push-token', protect, registerPushToken);
-router.patch('/me/password', protect, changeMyPassword);
+router.patch('/me/password', protectScoped, changeMyPassword);
 router.delete('/me', protect, deleteMyAccount);
 router.get('/leaderboard', protect, getLeaderboard);
 

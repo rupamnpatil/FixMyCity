@@ -56,6 +56,7 @@ const reportSchema = new mongoose.Schema(
       ref: 'Authority',
       default: null,
     },
+    municipalityId: { type: mongoose.Schema.Types.ObjectId, ref: 'Jurisdiction', default: null },
     priority: { type: String, enum: ['low', 'medium', 'high'], default: 'medium' },
     upvotes: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
     upvoteCount: { type: Number, default: 0, min: 0 },
@@ -91,7 +92,9 @@ const reportSchema = new mongoose.Schema(
 
 reportSchema.index({ location: '2dsphere' });
 reportSchema.index({ status: 1, createdAt: -1 });
+reportSchema.index({ category: 1, status: 1, _id: -1 });
 reportSchema.index({ authorityId: 1, createdAt: -1 });
+reportSchema.index({ municipalityId: 1, authorityId: 1, createdAt: -1 });
 reportSchema.index({ reporterId: 1, createdAt: -1 });
 reportSchema.index({ upvoteCount: -1, createdAt: -1 });
 reportSchema.index({ upvotes: 1 });

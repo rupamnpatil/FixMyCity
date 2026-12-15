@@ -1,6 +1,8 @@
 const Announcement = require('../models/Announcement');
 const Authority = require('../models/Authority');
 const { isObjectIdOrHexString } = require('mongoose');
+const { scopedTeamIds } = require('../services/staffScope');
+const email = require('../services/emailService');
 
 function emitAdvisory(req, wardId, event, payload) {
   const io = req.app.get('io');
@@ -16,11 +18,16 @@ exports.createAnnouncement = async (req, res) => {
   }
 
   // Ward-scoped officers can only publish advisories for their assigned ward
-  const targetAuthorityId = req.user?.authorityId
+  const requestedAuthorityId = req.user?.authorityId
     ? req.user.authorityId._id || req.user.authorityId
     : authorityId || null;
-  if (targetAuthorityId && !isObjectIdOrHexString(targetAuthorityId)) {
+  if (requestedAuthorityId && !isObjectIdOrHexString(requestedAuthorityId)) {
     return res.status(400).json({ success: false, message: 'Choose a valid ward.' });
+  }
+  const targetAuthorityId = requestedAuthorityId ? String(requestedAuthorityId) : null;
+  const scopedTeams = await scopedTeamIds(req);
+  if (scopedTeams && !scopedTeams.some((id) => String(id) === targetAuthorityId)) {
+    return res.status(403).json({ success: false, message: 'Select a ward or team in your area for this alert.' });
   }
   const ward = targetAuthorityId ? await Authority.findById(targetAuthorityId).select('name wardId').lean() : null;
   if (targetAuthorityId && !ward) {
@@ -35,14 +42,17 @@ exports.createAnnouncement = async (req, res) => {
     authorityId: targetAuthorityId,
     createdBy: req.user._id,
     expiresAt: expiresAt || null,
-    ...(emailAlert ? { emailDelivery: { nextAttemptAt: new Date(), wardName: ward?.name, wardId: ward?.wardId || targetAuthorityId } } : {}),
+    ...(emailAlert ? {
+      emailDelivery: { nextAttemptAt: new Date(), wardName: ward?.name, wardId: ward?.wardId || targetAuthorityId },
+      emailStatus: { state: 'queued' },
+    } : {}),
   });
 
   const populated = await Announcement.findById(ann._id)
     .populate('createdBy', 'name')
     .populate('authorityId', 'name department');
 
-  const published = populated || ann.toObject({ transform: (_doc, { emailDelivery, ...fields }) => fields });
+  const published = populated || ann.toObject({ transform: (_doc, { emailDelivery, emailStatus, ...fields }) => fields });
   emitAdvisory(req, targetAuthorityId, 'announcement:new', published);
 
   res.status(201).json({ success: true, announcement: published });
@@ -55,20 +65,29 @@ exports.getAnnouncements = async (req, res) => {
     $or: [{ expiresAt: null }, { expiresAt: { $gt: now } }],
   };
   const ward = req.user?.role === 'admin' ? req.user.authorityId?._id || req.user.authorityId : null;
-  if (ward) {
+  const scopedTeams = await scopedTeamIds(req);
+  if (scopedTeams) {
+    if (authorityId && !isObjectIdOrHexString(authorityId)) return res.status(400).json({ success: false, message: 'Invalid authority ID.' });
+    filter.authorityId = { $in: authorityId ? scopedTeams.filter((id) => String(id) === authorityId) : scopedTeams };
+  } else if (ward) {
     filter.authorityId = { $in: [ward, null] };
   } else if (authorityId) {
     if (!isObjectIdOrHexString(authorityId)) return res.status(400).json({ success: false, message: 'Invalid authority ID.' });
     filter.authorityId = authorityId;
   }
 
-  const announcements = await Announcement.find(filter)
+  const isStaff = req.user?.role === 'admin' || Boolean(req.staffScope);
+  const query = Announcement.find(filter)
     .populate('createdBy', 'name')
     .populate('authorityId', 'name department')
     .sort('-createdAt')
     .limit(50);
-
-  res.json({ success: true, count: announcements.length, announcements });
+  if (isStaff) query.select('+emailStatus');
+  const announcements = await query;
+  res.json({
+    success: true, count: announcements.length, announcements,
+    ...(isStaff ? { emailAvailable: email.isEmailGatewayConfigured() } : {}),
+  });
 };
 
 exports.deleteAnnouncement = async (req, res) => {
@@ -76,7 +95,9 @@ exports.deleteAnnouncement = async (req, res) => {
   if (!ann) return res.status(404).json({ success: false, message: 'Not found' });
 
   const userWardId = req.user?.authorityId?._id || req.user?.authorityId;
-  if (userWardId && String(ann.authorityId || '') !== String(userWardId)) {
+  const scopedTeams = await scopedTeamIds(req);
+  if ((userWardId && String(ann.authorityId || '') !== String(userWardId))
+      || (scopedTeams && !scopedTeams.some((id) => String(id) === String(ann.authorityId || '')))) {
     return res.status(403).json({
       success: false,
       message: 'You can only remove advisories issued for your own municipal ward.',
