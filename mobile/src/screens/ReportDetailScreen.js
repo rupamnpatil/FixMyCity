@@ -6,7 +6,7 @@ import {
 import client from '../api/client';
 import useSocket from '../hooks/useSocket';
 import { CATEGORY_EMOJI } from '../utils/categories';
-import { useAuth } from '../context/AuthContext';
+import VoiceEvidence from '../components/VoiceEvidence';
 import {
   COLORS, SPACING, RADIUS, SHADOWS,
   STATUS_COLORS, STATUS_BG, STATUS_LABELS,
@@ -14,7 +14,6 @@ import {
 
 export default function ReportDetailScreen({ route }) {
   const { id } = route.params;
-  const { user } = useAuth();
   const [report, setReport] = useState(null);
   const [loading, setLoading] = useState(true);
 
@@ -35,7 +34,7 @@ export default function ReportDetailScreen({ route }) {
   useSocket({
     onReportUpdated: (updated) => {
       if (updated._id === id) {
-        setReport(updated);
+        fetchReport();
       }
     },
   });
@@ -57,11 +56,7 @@ export default function ReportDetailScreen({ route }) {
     );
   }
 
-  const currentUserId = user?.id || user?._id;
-  const hasUpvoted = report.upvotes?.some(
-    (u) => String(u._id || u) === String(currentUserId)
-  );
-  const upvoteCount = report.upvotes?.length || 0;
+  const { hasUpvoted, upvoteCount = 0, isOwnReport } = report;
 
   return (
     <ScrollView style={styles.root} contentContainerStyle={{ paddingBottom: 40 }}>
@@ -85,6 +80,16 @@ export default function ReportDetailScreen({ route }) {
         </View>
 
         <Text style={styles.description}>{report.description}</Text>
+        {report.hasVoice && (isOwnReport ? <VoiceEvidence id={id} /> : <Text>Private voice evidence attached</Text>)}
+        {report.corroborations?.filter((item) => item.canPlayVoice).map((item) => (
+          <VoiceEvidence key={item._id} id={id} evidenceId={item._id} />
+        ))}
+        {Number.isFinite(report.resolutionMinutes) && <InfoRow label="Repair turnaround"
+          value={`${Math.floor(report.resolutionMinutes / 60)}h ${report.resolutionMinutes % 60}m`} />}
+        {report.status === 'resolved' && report.resolvedPhotoUrl && <View>
+          <Text style={styles.timelineTitle}>Repair photo</Text>
+          <Image source={{ uri: report.resolvedPhotoUrl }} style={styles.hero} />
+        </View>}
 
         <InfoRow label="Location" value={report.address || `${report.location.coordinates[1].toFixed(5)}°, ${report.location.coordinates[0].toFixed(5)}°`} />
         <InfoRow label="Reported by" value={report.reporterId?.name || 'Anonymous'} />
@@ -99,10 +104,11 @@ export default function ReportDetailScreen({ route }) {
         <TouchableOpacity
           style={[styles.upvote, hasUpvoted && styles.upvoteActive]}
           onPress={handleUpvote}
+          disabled={isOwnReport}
           activeOpacity={0.85}
         >
           <Text style={[styles.upvoteText, hasUpvoted && styles.upvoteTextActive]}>
-            {hasUpvoted ? '▲ Upvoted' : '▲ Upvote this report'} · {upvoteCount}
+            {isOwnReport ? 'Votes' : hasUpvoted ? '▲ Upvoted' : '▲ Upvote this report'} · {upvoteCount}
           </Text>
         </TouchableOpacity>
 

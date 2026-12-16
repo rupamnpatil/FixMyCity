@@ -3,6 +3,8 @@ const upload = require('../middleware/upload');
 const { protect, protectScoped, authorize } = require('../middleware/auth');
 const {
   createReport,
+  startCapture,
+  getReportVoice,
   getNearbyReports,
   getFeed,
   getMyReports,
@@ -22,7 +24,8 @@ const {
   reverseGeocode,
 } = require('../controllers/reportController');
 
-router.post('/', protect, upload.single('photo'), createReport);
+router.post('/capture', protect, startCapture);
+router.post('/', protect, upload.reportEvidence, createReport);
 router.get('/nearby', protect, getNearbyReports);
 router.get('/feed', protect, getFeed);
 router.get('/my', protect, getMyReports);
@@ -31,6 +34,8 @@ router.get('/repair-evidence', protectScoped, authorize('admin'), getRepairEvide
 router.get('/search/locations', searchLocations);
 router.get('/reverse-geocode', reverseGeocode);
 router.get('/', protectScoped, authorize('admin'), getAllReports);
+router.get('/:id/voice/:evidenceId', protectScoped, getReportVoice);
+router.get('/:id/voice', protectScoped, getReportVoice);
 router.get('/:id', protectScoped, getReportById);
 router.patch('/:id', protect, editMyReport);
 router.patch('/:id/status', protectScoped, authorize('admin'), upload.single('photo'), updateStatus);

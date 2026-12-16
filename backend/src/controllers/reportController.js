@@ -1,14 +1,19 @@
 const mongoose = require('mongoose');
 const Report = require('../models/Report');
+const ReportCapture = require('../models/ReportCapture');
 const Authority = require('../models/Authority');
+const Jurisdiction = require('../models/Jurisdiction');
 const User = require('../models/User');
 const { DEPARTMENTS, CATEGORY_DEPARTMENT } = require('../utils/departments');
-const { scopedTeamIds, scopedWards, scopedReportFilter } = require('../services/staffScope');
+const { isNationalAdmin, scopedTeamIds, scopedWards, scopedReportFilter } = require('../services/staffScope');
 const upload = require('../middleware/upload');
 const { fetchGeocoder, usesPublicGeocoder } = require('../services/geocoderService');
 const {
   uploadToCloudinary,
   deleteFromCloudinaryByUrl,
+  uploadPrivateVoice,
+  privateVoiceUrl,
+  deletePrivateVoice,
 } = require('../config/cloudinary');
 const {
   resolveAuthorityForLocation,
@@ -18,6 +23,7 @@ const { awardPoints, refreshUserBadges } = require('../services/gamificationServ
 const {
   notifyReportStatusUpdated,
   notifyOfficersNewReport,
+  createAndEmitNotification,
 } = require('../services/notificationService');
 
 const uploadPhotoBuffer = async (file) => {
@@ -41,13 +47,14 @@ const getUserWardId = (user) => {
   return String(user.authorityId._id || user.authorityId);
 };
 
-const fetchAdminPopulatedReport = (id) =>
-  Report.findById(id)
-    .populate('reporterId', 'name email phone isPhoneVerified isEmailVerified badges points')
+const fetchReportForView = (id, user) => {
+  const query = Report.findById(id)
     .populate('authorityId', 'name department')
-    .populate('municipalityId', 'name')
-    .populate('statusHistory.changedBy', 'name role')
-    .populate('statusHistory.actor', 'name role');
+    .populate('municipalityId', 'name');
+  return isNationalAdmin(user)
+    ? query.populate('reporterId', 'name email phone isPhoneVerified isEmailVerified')
+    : query;
+};
 
 /**
  * Strip internal moderator flags, voter ObjectId arrays, and internal staff actor IDs
@@ -66,12 +73,16 @@ const sanitizeReportForPublic = (reportDoc, viewerId = null) => {
   obj.upvoteCount = count;
   if (viewerId) {
     obj.hasUpvoted = upvotesArr.some((u) => String(u._id || u) === String(viewerId));
+    obj.isOwnReport = Boolean(obj.reporterId && String(obj.reporterId._id || obj.reporterId) === String(viewerId));
   }
   delete obj.upvotes;
   delete obj.flags;
   delete obj.pointsAwardedOnCreate;
   delete obj.resolvedPointsAwarded;
+  delete obj.staffRecognitionAwarded;
   delete obj.municipalityId;
+  obj.hasVoice = Boolean(obj.voice);
+  delete obj.voice;
 
   if (Array.isArray(obj.statusHistory)) {
     obj.statusHistory = obj.statusHistory.map((h) => ({
@@ -87,25 +98,31 @@ const sanitizeReportForPublic = (reportDoc, viewerId = null) => {
       _id: c._id,
       description: c.description || '',
       photoUrl: c.photoUrl || '',
+      hasVoice: Boolean(c.voice),
+      ...(viewerId ? { canPlayVoice: Boolean(c.voice && String(c.userId) === String(viewerId)) } : {}),
       createdAt: c.createdAt,
     }));
   }
 
-  if (obj.isReporterDeleted || !obj.reporterId) {
-    obj.reporterId = { _id: null, name: 'Deleted Citizen' };
-  } else {
-    const reporter = obj.reporterId;
-    obj.reporterId = {
-      _id: String(reporter._id || reporter),
-      name: reporter.name || 'Citizen',
-      isEmailVerified: Boolean(reporter.isEmailVerified),
-      isPhoneVerified: Boolean(reporter.isPhoneVerified),
-      badges: reporter.badges,
-      points: reporter.points,
-    };
+  obj.reporterId = { name: obj.isReporterDeleted ? 'Deleted Citizen' : 'Citizen' };
+  if (obj.status === 'resolved' && obj.resolvedAt && obj.createdAt) {
+    const elapsed = new Date(obj.resolvedAt) - new Date(obj.createdAt);
+    obj.resolutionMinutes = Math.max(0, Math.floor(elapsed / 60000));
+    obj.resolvedOnTime = elapsed >= 0 && elapsed <= ON_TIME_HOURS * 3600000;
   }
 
   return obj;
+};
+
+const serializeStaffReport = (report, user) => {
+  const dto = sanitizeReportForPublic(report);
+  dto.municipalityId = report.municipalityId;
+  dto.flags = (report.flags || []).map(({ _id, reason, createdAt }) => ({ _id, reason, createdAt }));
+  if (isNationalAdmin(user) && report.reporterId?.name && !report.isReporterDeleted) {
+    const { _id, name, email, phone, isEmailVerified, isPhoneVerified } = report.reporterId;
+    dto.reporterId = { _id, name, email, phone, isEmailVerified, isPhoneVerified };
+  }
+  return dto;
 };
 
 const emitReportEvent = (req, eventName, reportDoc) => {
@@ -114,9 +131,10 @@ const emitReportEvent = (req, eventName, reportDoc) => {
   const wardId = reportDoc.authorityId?._id || reportDoc.authorityId;
   const publicPayload = sanitizeReportForPublic(reportDoc);
 
-  io.to('admins:global').emit(eventName, reportDoc);
+  const staffPayload = serializeStaffReport(reportDoc);
+  io.to('admins:global').emit(eventName, staffPayload);
   if (wardId) {
-    io.to(`admins:ward:${wardId}`).emit(eventName, reportDoc);
+    io.to(`admins:ward:${wardId}`).emit(eventName, staffPayload);
   }
   io.to('citizens').emit(eventName, publicPayload);
 };
@@ -155,8 +173,27 @@ const CATEGORY_PRIORITY = {
 const VALID_CATEGORIES = Object.keys(CATEGORY_PRIORITY);
 const VALID_STATUSES = ['submitted', 'assigned', 'in_progress', 'resolved', 'rejected'];
 const EVIDENCE_PAGE_SIZE = 12;
+const ON_TIME_HOURS = 72;
+const DUPLICATE_RADIUS_METERS = 15;
+const CAPTURE_LIFETIME_MS = 10 * 60 * 1000;
 
 exports.sanitizeReportForPublic = sanitizeReportForPublic;
+
+exports.startCapture = async (req, res) => {
+  if (!req.user.isEmailVerified && !req.user.isPhoneVerified) {
+    return res.status(403).json({ success: false, message: 'Verify your account before starting a report.' });
+  }
+  const { lng, lat, accuracy, timestamp, modality } = req.body;
+  if (![lng, lat, accuracy, timestamp].every(Number.isFinite) ||
+      Math.abs(lng) > 180 || Math.abs(lat) > 90 || accuracy <= 0 || accuracy > 100 ||
+      Math.abs(Date.now() - timestamp) > 60000 || !['photo', 'voice'].includes(modality)) {
+    return res.status(400).json({ success: false, message: 'A recent, accurate location is required. Move to an open area and try again.' });
+  }
+  const capture = await ReportCapture.create({
+    userId: req.user._id, coordinates: [lng, lat], modality, expiresAt: new Date(Date.now() + CAPTURE_LIFETIME_MS),
+  });
+  res.status(201).json({ captureId: capture.id, expiresAt: capture.expiresAt });
+};
 
 exports.createReport = async (req, res) => {
   if (!req.user.isEmailVerified && !req.user.isPhoneVerified) {
@@ -166,38 +203,35 @@ exports.createReport = async (req, res) => {
     });
   }
 
-  const { category, description, lng, lat, address } = req.body;
+  const { category, description, captureId, address } = req.body;
+  const photo = req.files?.photo?.[0];
+  const recording = req.files?.voice?.[0];
 
-  if (!req.file) return res.status(400).json({ success: false, message: 'Photo is required' });
-  if (!category || !description || lng === undefined || lat === undefined) {
-    return res.status(400).json({ success: false, message: 'Missing required fields' });
+  if (!mongoose.isValidObjectId(captureId) || (!photo && !recording)) {
+    return res.status(400).json({ success: false, message: 'Capture a photo or record audio at the issue location.' });
   }
   if (!VALID_CATEGORIES.includes(category)) {
     return res.status(400).json({ success: false, message: 'Invalid report category' });
   }
 
-  const lngNum = parseFloat(lng);
-  const latNum = parseFloat(lat);
-  if (
-    Number.isNaN(lngNum) ||
-    Number.isNaN(latNum) ||
-    lngNum < -180 ||
-    lngNum > 180 ||
-    latNum < -90 ||
-    latNum > 90
-  ) {
-    return res.status(400).json({ success: false, message: 'Valid GPS coordinates are required.' });
-  }
-
-  const cleanDesc = String(description).trim().slice(0, 500);
+  const cleanDesc = typeof description === 'string' ? description.trim().slice(0, 500) : '';
   if (!cleanDesc) {
     return res.status(400).json({ success: false, message: 'Description cannot be empty.' });
   }
 
-  const { authority, department, reason, municipalityId, cityName } = await resolveAuthorityForLocation(lngNum, latNum, category);
-  // Retain evidence on both new tickets and reports merged within the same queue.
-  const photoUrl = await uploadPhotoBuffer(req.file);
-  const duplicate = await findDuplicateReport(Report, lngNum, latNum, category, 50, authority?._id || null, municipalityId);
+  if ((photo && !upload.validateImageBuffer(photo.buffer)) || (recording && !upload.validateVoiceBuffer(recording))) {
+    return res.status(400).json({ success: false, message: 'The evidence file is invalid. Capture it again.' });
+  }
+  const capture = await ReportCapture.findOneAndDelete({
+    _id: captureId, userId: req.user._id, modality: photo ? 'photo' : 'voice', expiresAt: { $gt: new Date() },
+  });
+  if (!capture) {
+    return res.status(409).json({ success: false, message: 'This capture expired or was already used. Capture the evidence again.' });
+  }
+  const [lngNum, latNum] = capture.coordinates;
+  const { authority, department, reason, municipalityId, cityName, wardId } = await resolveAuthorityForLocation(lngNum, latNum, category);
+  const duplicate = await findDuplicateReport(Report, lngNum, latNum, category, DUPLICATE_RADIUS_METERS, authority?._id || null, municipalityId);
+  const evidence = photo ? { photoUrl: await uploadPhotoBuffer(photo) } : { voice: await uploadPrivateVoice(recording.buffer) };
 
   if (duplicate) {
     const isSelfReport =
@@ -208,7 +242,7 @@ exports.createReport = async (req, res) => {
         corroborations: {
           userId: req.user._id,
           description: cleanDesc,
-          photoUrl,
+          ...evidence,
           createdAt: new Date(),
         },
       },
@@ -238,15 +272,15 @@ exports.createReport = async (req, res) => {
       await Report.findByIdAndUpdate(duplicate._id, updateOps);
     }
 
-    const populatedDup = await fetchAdminPopulatedReport(duplicate._id);
+    const populatedDup = await fetchReportForView(duplicate._id);
     emitReportEvent(req, 'report:updated', populatedDup || duplicate);
 
     return res.status(200).json({
       success: true,
       merged: true,
       message: awardedUpvote
-        ? 'Your photo and vote were added to a similar report nearby.'
-        : 'Your photo and note were added to a similar report nearby.',
+        ? 'Your evidence and vote were added to a similar report nearby.'
+        : 'Your evidence and note were added to a similar report nearby.',
       report: sanitizeReportForPublic(populatedDup || duplicate, req.user._id),
     });
   }
@@ -257,13 +291,13 @@ exports.createReport = async (req, res) => {
       ? `Waiting for staff to pick a team. The ${department} and general teams do not cover this spot.`
       : reason === 'ambiguous_area' ? 'Waiting for staff to check which local body covers this spot.'
       : reason === 'city_queue' ? `Sent to the ${cityName} report queue for assignment.`
-      : 'Waiting for staff to pick a team. No teams cover this spot yet.';
+      : 'Waiting for staff to confirm the location and assign this report.';
 
   const report = await Report.create({
     reporterId: req.user._id,
     category,
     description: cleanDesc,
-    photoUrl,
+    ...evidence,
     location: { type: 'Point', coordinates: [lngNum, latNum] },
     address: address ? String(address).trim().slice(0, 250) : '',
     authorityId: authority?._id || null,
@@ -284,14 +318,32 @@ exports.createReport = async (req, res) => {
   await awardPoints(req.user._id, 10);
   await refreshUserBadges(req.user._id);
 
-  const populatedReport = await fetchAdminPopulatedReport(report._id);
+  const populatedReport = await fetchReportForView(report._id);
   emitReportEvent(req, 'report:new', populatedReport || report);
-  notifyOfficersNewReport({ io: req.app.get('io'), report, authority });
+  notifyOfficersNewReport({ io: req.app.get('io'), report, authority, wardId });
 
   res.status(201).json({
     success: true,
     report: sanitizeReportForPublic(populatedReport || report, req.user._id),
   });
+};
+
+exports.getReportVoice = async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.id) ||
+      (req.params.evidenceId && !mongoose.isValidObjectId(req.params.evidenceId))) {
+    return res.status(404).json({ success: false, message: 'Audio evidence not found.' });
+  }
+  const report = await Report.findById(req.params.id)
+    .select('reporterId voice corroborations._id corroborations.userId corroborations.voice authorityId municipalityId');
+  const item = req.params.evidenceId ? report?.corroborations.id(req.params.evidenceId) : report;
+  const account = req.params.evidenceId ? item?.userId : report?.reporterId;
+  const owner = account && String(account) === String(req.user._id);
+  const reviewer = report && (req.user.role === 'admin' || req.staffScope) &&
+    await assertAdminWardAccess(req, report);
+  if (!item?.voice || (!owner && !reviewer)) {
+    return res.status(404).json({ success: false, message: 'Audio evidence not found.' });
+  }
+  res.set('Cache-Control', 'private, no-store').json({ url: privateVoiceUrl(item.voice) });
 };
 
 exports.getNearbyReports = async (req, res) => {
@@ -324,7 +376,6 @@ exports.getNearbyReports = async (req, res) => {
   }
 
   const reports = await Report.find(query)
-    .populate('reporterId', 'name isEmailVerified isPhoneVerified')
     .populate('authorityId', 'name department')
     .limit(200);
 
@@ -344,7 +395,7 @@ const categorySearchTerms = Object.entries({
   vandalism: ['तोड़फोड़', 'तोडफोड'],
 });
 
-async function addReportSearch(filter, value, staff = false) {
+async function addReportSearch(filter, value, allowReporterSearch = false) {
   if (typeof value !== 'string') return;
   const query = value.trim().slice(0, 100);
   const ticketId = query.replace(/^#/, '');
@@ -357,13 +408,14 @@ async function addReportSearch(filter, value, staff = false) {
   filter.$and = await Promise.all(words.map(async (word) => {
     const matcher = new RegExp(word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
     const [reporters, wards] = await Promise.all([
-      User.find(staff ? { $or: [{ name: matcher }, { phone: matcher }] } : { name: matcher }).distinct('_id'),
+      allowReporterSearch ? User.find({ $or: [{ name: matcher }, { phone: matcher }, { email: matcher }] }).distinct('_id') : [],
       Authority.find({ name: matcher }).distinct('_id'),
     ]);
     const fields = [
       { description: matcher }, { address: matcher }, { category: matcher },
-      { reporterId: { $in: reporters } }, { authorityId: { $in: wards } },
+      { authorityId: { $in: wards } },
     ];
+    if (reporters.length) fields.push({ reporterId: { $in: reporters } });
     const matchingCategories = categorySearchTerms.filter(([, terms]) => terms.includes(word)).map(([category]) => category);
     if (matchingCategories.length) fields.push({ category: { $in: matchingCategories } });
     if (/^#?[a-f\d]{4,23}$/i.test(word)) {
@@ -416,14 +468,12 @@ exports.getFeed = async (req, res) => {
       docs = [];
     } else {
       const unordered = await Report.find({ _id: { $in: ids } })
-        .populate('reporterId', 'name badges points isEmailVerified isPhoneVerified')
         .populate('authorityId', 'name department');
       const mapById = new Map(unordered.map((d) => [String(d._id), d]));
       docs = ids.map((id) => mapById.get(String(id))).filter(Boolean);
     }
   } else {
     docs = await Report.find(filter)
-      .populate('reporterId', 'name badges points isEmailVerified isPhoneVerified')
       .populate('authorityId', 'name department')
       .sort({ createdAt: -1, _id: -1 })
       .skip(skipNum)
@@ -522,7 +572,7 @@ exports.getAllReports = async (req, res) => {
   }
   if (overdue === 'true') {
     filter.status = status ? { $eq: status, $nin: ['resolved', 'rejected'] } : { $nin: ['resolved', 'rejected'] };
-    filter.createdAt = { $lt: new Date(Date.now() - 72 * 3600000) };
+    filter.createdAt = { $lt: new Date(Date.now() - ON_TIME_HOURS * 3600000) };
   }
 
   const userWardId = getUserWardId(req.user);
@@ -547,7 +597,7 @@ exports.getAllReports = async (req, res) => {
     const teamIds = scope === null ? [] : await Authority.distinct('_id', { department, ...(scope ? { _id: scope } : {}) });
     filter.authorityId = { $in: teamIds };
   }
-  await addReportSearch(filter, q, true);
+  await addReportSearch(filter, q, isNationalAdmin(req.user));
   const areaFilter = await scopedReportFilter(req);
   if (areaFilter) (filter.$and ??= []).push(areaFilter);
 
@@ -573,12 +623,10 @@ exports.getAllReports = async (req, res) => {
       ])).map((row) => row._id);
       query = Report.find({ _id: { $in: ids } });
     }
+    if (isNationalAdmin(req.user)) query.populate('reporterId', 'name email phone isPhoneVerified isEmailVerified');
     const records = await query
-      .populate('reporterId', 'name email phone isPhoneVerified isEmailVerified')
       .populate('authorityId', 'name department')
-      .populate('municipalityId', 'name')
-      .populate('statusHistory.changedBy', 'name role')
-      .populate('statusHistory.actor', 'name role');
+      .populate('municipalityId', 'name');
     if (!ids) return records;
     const byId = new Map(records.map((report) => [String(report._id), report]));
     return ids.map((id) => byId.get(String(id))).filter(Boolean);
@@ -592,7 +640,7 @@ exports.getAllReports = async (req, res) => {
     page: pageNum,
     totalPages: Math.max(1, Math.ceil(totalCount / limitNum)),
     ...(attention === 'true' ? { attention: true } : {}),
-    reports,
+    reports: reports.map((report) => serializeStaffReport(report, req.user)),
   });
 };
 
@@ -609,7 +657,7 @@ exports.getReportAnalytics = async (req, res) => {
   const regionalTeams = await scopedTeamIds(req);
   if (regionalTeams) Object.assign(matchFilter, await scopedReportFilter(req));
   const authFilter = regionalTeams ? { _id: { $in: regionalTeams } } : userWardId ? { _id: userWardId } : {};
-  const overdueCutoff = new Date(Date.now() - 72 * 60 * 60 * 1000);
+  const overdueCutoff = new Date(Date.now() - ON_TIME_HOURS * 3600000);
   const isOpenReport = { $not: [{ $in: ['$status', ['resolved', 'rejected']] }] };
   const now = new Date();
   const indiaOffset = 5.5 * 60 * 60 * 1000;
@@ -871,6 +919,26 @@ exports.updateStatus = async (req, res) => {
 
   await report.save();
 
+  if (status === 'resolved' && previousStatus !== 'resolved' &&
+      serializeStaffReport(report).resolvedOnTime && !report.staffRecognitionAwarded) {
+    try {
+      const award = await Report.updateOne(
+        { _id: report._id, staffRecognitionAwarded: { $ne: true } },
+        { $set: { staffRecognitionAwarded: true } }
+      );
+      if (award.modifiedCount) {
+        await createAndEmitNotification({
+          io: req.app.get('io'), userId: req.user._id, type: 'officer_appreciation',
+          title: 'Thank you for resolving this report on time',
+          message: 'You submitted repair evidence within the existing 72-hour response window.',
+          reportId: report._id, link: `/admin?ticket=${report._id}`,
+        });
+      }
+    } catch (err) {
+      console.warn('Officer appreciation could not be delivered:', err.message);
+    }
+  }
+
   if (shouldAwardResolvePoints) {
     await awardPoints(report.reporterId, 20);
     await refreshUserBadges(report.reporterId);
@@ -884,10 +952,10 @@ exports.updateStatus = async (req, res) => {
     });
   }
 
-  const updatedReport = await fetchAdminPopulatedReport(report._id);
+  const updatedReport = await fetchReportForView(report._id, req.user);
   emitReportEvent(req, 'report:updated', updatedReport || report);
 
-  res.json({ success: true, report: updatedReport || report });
+  res.json({ success: true, report: serializeStaffReport(updatedReport || report, req.user) });
 };
 
 /**
@@ -927,7 +995,7 @@ exports.editMyReport = async (req, res) => {
   }
 
   await report.save();
-  const updatedReport = await fetchAdminPopulatedReport(report._id);
+  const updatedReport = await fetchReportForView(report._id);
   emitReportEvent(req, 'report:updated', updatedReport || report);
 
   res.json({
@@ -968,7 +1036,7 @@ exports.reopenReport = async (req, res) => {
   });
   await report.save();
 
-  const updatedReport = await fetchAdminPopulatedReport(report._id);
+  const updatedReport = await fetchReportForView(report._id);
   emitReportEvent(req, 'report:updated', updatedReport || report);
 
   res.json({
@@ -981,7 +1049,7 @@ exports.reopenReport = async (req, res) => {
  * PATCH /api/reports/:id/manage (Admin only)
  */
 exports.manageReport = async (req, res) => {
-  const { authorityId, priority, note } = req.body;
+  const { authorityId, municipalityId, priority, note } = req.body;
   const report = await Report.findById(req.params.id);
   if (!report) return res.status(404).json({ success: false, message: 'Report not found' });
 
@@ -994,7 +1062,29 @@ exports.manageReport = async (req, res) => {
 
   const changes = [];
   const previousAuthorityId = String(report.authorityId || '');
+  const previousMunicipalityId = String(report.municipalityId || '');
   let nextAuthority = null;
+
+  if (authorityId !== undefined || municipalityId !== undefined) {
+    report.$where = { authorityId: report.authorityId || null, municipalityId: report.municipalityId || null, status: report.status };
+  }
+
+  if (municipalityId !== undefined) {
+    if (!isNationalAdmin(req.user)) {
+      return res.status(403).json({ success: false, message: 'Only a national administrator can move a report to a city queue.' });
+    }
+    if (authorityId !== undefined || typeof municipalityId !== 'string' || !mongoose.isObjectIdOrHexString(municipalityId)) {
+      return res.status(400).json({ success: false, message: 'Choose one valid city queue.' });
+    }
+    const city = await Jurisdiction.findOne({ _id: municipalityId, type: 'municipality' }).select('name').lean();
+    if (!city) return res.status(404).json({ success: false, message: 'City not found.' });
+    if (previousAuthorityId || previousMunicipalityId !== String(city._id)) {
+      report.authorityId = null;
+      report.municipalityId = city._id;
+      if (report.status === 'assigned') report.status = 'submitted';
+      changes.push(`Moved to the ${city.name} report queue`);
+    }
+  }
 
   if (authorityId !== undefined) {
     if (getUserWardId(req.user)) {
@@ -1040,18 +1130,25 @@ exports.manageReport = async (req, res) => {
       actor: req.user._id,
       note: note ? `${changes.join(' • ')} — ${note}` : changes.join(' • '),
     });
-    await report.save();
+    try {
+      await report.save();
+    } catch (error) {
+      if (error instanceof mongoose.Error.DocumentNotFoundError) {
+        return res.status(409).json({ success: false, message: 'This report changed. Refresh before updating its assignment.' });
+      }
+      throw error;
+    }
   }
 
-  const updatedReport = await fetchAdminPopulatedReport(report._id);
+  const updatedReport = await fetchReportForView(report._id, req.user);
   emitReportEvent(req, 'report:updated', updatedReport || report);
-  if (previousAuthorityId !== String(report.authorityId || '')) {
+  if (previousAuthorityId !== String(report.authorityId || '') || previousMunicipalityId !== String(report.municipalityId || '')) {
     const io = req.app.get('io');
     if (previousAuthorityId) io?.to(`admins:ward:${previousAuthorityId}`).emit('report:deleted', { id: String(report._id) });
     notifyOfficersNewReport({ io, report, authority: nextAuthority });
   }
 
-  res.json({ success: true, report: updatedReport || report });
+  res.json({ success: true, report: serializeStaffReport(updatedReport || report, req.user) });
 };
 
 /**
@@ -1137,7 +1234,7 @@ exports.flagReport = async (req, res) => {
   report.flags.push({ userId: req.user._id, reason });
   await report.save();
 
-  const populated = await fetchAdminPopulatedReport(report._id);
+  const populated = await fetchReportForView(report._id);
   emitReportEvent(req, 'report:updated', populated || report);
 
   res.json({
@@ -1161,14 +1258,14 @@ exports.clearFlags = async (req, res) => {
   report.flags = [];
   await report.save();
 
-  const populated = await fetchAdminPopulatedReport(report._id);
+  const populated = await fetchReportForView(report._id, req.user);
   emitReportEvent(req, 'report:updated', populated || report);
 
-  res.json({ success: true, report: populated || report });
+  res.json({ success: true, report: serializeStaffReport(populated || report, req.user) });
 };
 
 exports.getReportById = async (req, res) => {
-  const report = await fetchAdminPopulatedReport(req.params.id);
+  const report = await fetchReportForView(req.params.id, req.user);
   if (!report) return res.status(404).json({ success: false, message: 'Not found' });
 
   const isAdmin = req.user.role === 'admin' || Boolean(req.staffScope);
@@ -1181,7 +1278,7 @@ exports.getReportById = async (req, res) => {
 
   res.json({
     success: true,
-    report: isAdmin ? report : sanitizeReportForPublic(report, req.user._id),
+    report: isAdmin ? serializeStaffReport(report, req.user) : sanitizeReportForPublic(report, req.user._id),
   });
 };
 
@@ -1310,7 +1407,8 @@ exports.deleteReport = async (req, res) => {
   await Promise.all([
     deleteFromCloudinaryByUrl(report.photoUrl),
     deleteFromCloudinaryByUrl(report.resolvedPhotoUrl),
-    ...(report.corroborations || []).map((c) => deleteFromCloudinaryByUrl(c.photoUrl)),
+    deletePrivateVoice(report.voice),
+    ...(report.corroborations || []).flatMap((c) => [deleteFromCloudinaryByUrl(c.photoUrl), deletePrivateVoice(c.voice)]),
   ]);
 
   await report.deleteOne();

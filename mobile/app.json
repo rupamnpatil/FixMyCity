@@ -25,6 +25,9 @@
     "web": {
       "favicon": "./assets/favicon.png"
     },
-    "plugins": []
+    "plugins": [
+      ["expo-audio", { "microphonePermission": "FixMyCity uses your microphone when you record evidence for a civic report.", "enableBackgroundPlayback": false }],
+      ["expo-location", { "locationWhenInUsePermission": "FixMyCity uses your location to send a civic report to the appropriate local team." }]
+    ]
   }
 }

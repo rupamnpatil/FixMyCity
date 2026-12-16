@@ -125,7 +125,7 @@ export default function CitizenMapPage() {
         <div>
           <h1 className="civic-page-heading">{t('nav.map')}</h1>
           <p className="civic-subtitle mt-1">
-            {t('citizenUI.mapIntro')}
+            {t(demoMode ? 'citizenUI.mapIntro' : 'citizenUI.mapBrowseIntro')}
           </p>
         </div>
         <Link
@@ -160,7 +160,7 @@ export default function CitizenMapPage() {
               import.meta.env.VITE_MAP_ATTRIBUTION || '&copy; OpenStreetMap contributors'
             }
           />
-          <ClickPinHandler onSelect={setDraftPin} />
+          {demoMode && <ClickPinHandler onSelect={setDraftPin} />}
 
           <ReportMarkers reports={valid} getCategoryLabel={getCategoryLabel} getStatusLabel={getStatusLabel} />
           {gpsPosition && <CurrentLocation position={gpsPosition} />}

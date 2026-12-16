@@ -3,7 +3,7 @@ import { Camera } from 'lucide-react';
 import { useLanguage } from '../context/LanguageContext';
 import { makeEvidenceJpeg } from '../utils/evidencePhoto';
 
-export default function ReportCamera({ disabled, onCapture }) {
+export default function ReportCamera({ disabled, beforeCapture, onCapture }) {
   const { t } = useLanguage();
   const titleId = useId();
   const dialogRef = useRef(null);
@@ -64,11 +64,13 @@ export default function ReportCamera({ disabled, onCapture }) {
     setError('');
     setMode('capturing');
     try {
+      const capture = await beforeCapture?.();
+      if (currentRequest !== requestId.current) return;
       const photo = await makeEvidenceJpeg(video, video.videoWidth, video.videoHeight, 'evidence-photo.jpg');
       if (currentRequest !== requestId.current) return;
       if (!photo) throw new Error('Camera frame unavailable');
       closeCamera();
-      onCapture(photo);
+      onCapture(photo, photo.size, capture);
     } catch {
       if (currentRequest === requestId.current) {
         setError('captureFailed');

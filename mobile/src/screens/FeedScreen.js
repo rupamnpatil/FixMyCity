@@ -6,7 +6,6 @@ import {
 import { useFocusEffect } from '@react-navigation/native';
 import client from '../api/client';
 import useSocket from '../hooks/useSocket';
-import { useAuth } from '../context/AuthContext';
 import { CATEGORY_EMOJI } from '../utils/categories';
 import {
   COLORS, SPACING, RADIUS, SHADOWS,
@@ -14,7 +13,6 @@ import {
 } from '../utils/theme';
 
 export default function FeedScreen({ navigation }) {
-  const { user } = useAuth();
   const [reports, setReports] = useState([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -36,22 +34,21 @@ export default function FeedScreen({ navigation }) {
 
   useSocket({
     onReportNew: (r) => setReports((prev) => prev.some((x) => x._id === r._id) ? prev : [r, ...prev]),
-    onReportUpdated: (r) => setReports((prev) => prev.map((x) => x._id === r._id ? r : x)),
+    onReportUpdated: (r) => setReports((prev) => prev.map((x) => x._id === r._id ? { ...x, ...r } : x)),
     onReportDeleted: ({ id }) => setReports((prev) => prev.filter((x) => x._id !== id)),
   });
 
   const handleUpvote = async (report) => {
     try {
-      await client.post(`/reports/${report._id}/upvote`);
+      if (report.isOwnReport) return;
+      const { data } = await client.post(`/reports/${report._id}/upvote`);
       setReports((prev) =>
         prev.map((r) => {
           if (r._id !== report._id) return r;
-          const hasUpvoted = r.upvotes?.some((u) => String(u) === String(user.id));
           return {
             ...r,
-            upvotes: hasUpvoted
-              ? r.upvotes.filter((u) => String(u) !== String(user.id))
-              : [...(r.upvotes || []), user.id],
+            hasUpvoted: data.upvoted,
+            upvoteCount: data.upvoteCount,
           };
         })
       );
@@ -116,8 +113,7 @@ export default function FeedScreen({ navigation }) {
           </View>
         }
         renderItem={({ item }) => {
-          const hasUpvoted = item.upvotes?.some((u) => String(u) === String(user.id));
-          const upvoteCount = item.upvotes?.length || 0;
+          const { hasUpvoted, upvoteCount = 0 } = item;
 
           return (
             <TouchableOpacity
@@ -174,6 +170,7 @@ export default function FeedScreen({ navigation }) {
                 <TouchableOpacity
                   style={[styles.vote, hasUpvoted && styles.voteActive]}
                   onPress={() => handleUpvote(item)}
+                  disabled={item.isOwnReport}
                 >
                   <Text style={[styles.voteText, hasUpvoted && styles.voteTextActive]}>
                     ▲ {upvoteCount}

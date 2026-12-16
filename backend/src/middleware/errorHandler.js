@@ -5,6 +5,9 @@ const errorHandler = (err, req, res, next) => {
   if (err.code === 'LIMIT_FILE_SIZE') {
     statusCode = 413;
     message = 'Uploaded file exceeds the 5 MB limit.';
+  } else if (err.name === 'MulterError') {
+    statusCode = 400;
+    message = 'Send one evidence file with the report.';
   } else if (err.message === 'Only image files are allowed') {
     statusCode = 400;
     message = 'Only valid image files (JPEG, PNG, WebP, GIF, HEIC) are allowed.';

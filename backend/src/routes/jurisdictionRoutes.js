@@ -8,9 +8,12 @@ const User = require('../models/User');
 const { isValidNewPassword, PASSWORD_LENGTH_MESSAGE } = require('../controllers/authController');
 const { isNationalAdmin, inJurisdiction, canAppoint, jurisdictionFilter, scopedTeamIds } = require('../services/staffScope');
 const disconnectUser = require('../sockets/disconnectUser');
-const { getCityBoundary, searchCityBoundaries, referencePattern, normalizeCityGeometry } = require('../services/geocoderService');
+const { getCityBoundary, searchCityBoundaries, referencePattern, normalizeCityGeometry, usesPublicGeocoder,
+  searchCityLocations, getCityLocation, locationReferencePattern, normalizeAreaName, normalizeDistrictName } = require('../services/geocoderService');
+const { getActiveMunicipalCatalog, searchMunicipalCatalog, findMunicipalBoundary, municipalLabel, sourceLabel } = require('../services/municipalCatalog');
 
 const fields = 'name email role authorityId jurisdictionId appointedBy isSuspended createdAt updatedAt';
+const areaFields = 'name type parentId ancestorIds coverageRef coverageLabel locationRef locationLabel';
 const staffView = (query) => query.select(fields).populate('authorityId', 'name department').populate('jurisdictionId', 'name type').lean();
 const fail = (res, status, message) => res.status(status).json({ success: false, message });
 
@@ -20,14 +23,64 @@ router.use(protectScoped, authorize('admin'), (req, res, next) => {
 });
 
 router.get('/', async (req, res) => {
-  const areas = await Jurisdiction.find(jurisdictionFilter(req.staffScope)).select('name type parentId ancestorIds coverageRef coverageLabel').sort({ name: 1 }).lean();
+  const areas = await Jurisdiction.find(jurisdictionFilter(req.staffScope)).select(areaFields).sort({ name: 1 }).lean();
   res.json({ areas, scope: req.staffScope?._id || null });
 });
 
 const nationalCoverageAccess = (req, res, next) => {
-  if (!isNationalAdmin(req.user)) return fail(res, 403, 'Only a national administrator can set city coverage.');
+  if (!isNationalAdmin(req.user)) return fail(res, 403, 'Only a national administrator can set city routing.');
   next();
 };
+
+const cityLocationAccess = [nationalCoverageAccess, (_req, res, next) => {
+  if (usesPublicGeocoder) return fail(res, 503, 'City routing needs a dedicated map service. Ask your administrator to configure it.');
+  next();
+}];
+
+router.get('/city-locations', cityLocationAccess, async (req, res) => {
+  const query = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 120) : '';
+  if (query.length < 2) return fail(res, 400, 'Enter a city or town name.');
+  try {
+    res.json({ results: await searchCityLocations(query) });
+  } catch {
+    return fail(res, 503, 'City search is temporarily unavailable. Try again shortly.');
+  }
+});
+
+router.patch('/:id/city-location', cityLocationAccess, async (req, res) => {
+  const { id } = req.params;
+  const { reference } = req.body;
+  if (!isObjectIdOrHexString(id) || typeof reference !== 'string' || !locationReferencePattern.test(reference)) {
+    return fail(res, 400, 'Choose a valid city and map result.');
+  }
+  const filter = { _id: id, type: 'municipality' };
+  const city = await Jurisdiction.findOne(filter).select('name ancestorIds').lean();
+  if (!city) return fail(res, 404, 'City not found.');
+  let location;
+  try {
+    location = await getCityLocation(reference);
+  } catch {
+    return fail(res, 503, 'The map service is temporarily unavailable. Try again shortly.');
+  }
+  if (!location) return fail(res, 404, 'No city or town was found with that map reference.');
+  const ancestors = await Jurisdiction.find({ _id: { $in: city.ancestorIds } }).select('type name').lean();
+  const district = ancestors.find(({ type }) => type === 'district');
+  const state = ancestors.find(({ type }) => type === 'state');
+  if (!district || !state || normalizeDistrictName(district.name) !== normalizeDistrictName(location.district)
+    || normalizeAreaName(state.name) !== normalizeAreaName(location.state)) {
+    return fail(res, 422, 'Choose a map result in this city’s assigned district and state.');
+  }
+  try {
+    const area = await Jurisdiction.findOneAndUpdate(filter, { $set: {
+      locationRef: location.id, locationLabel: location.label, locationKey: location.key,
+    } }, { returnDocument: 'after', runValidators: true }).select(areaFields).lean();
+    if (!area) return fail(res, 404, 'City not found.');
+    res.json({ area });
+  } catch (error) {
+    if (error.code === 11000) return fail(res, 409, 'This map location already routes reports to another city.');
+    throw error;
+  }
+});
 
 router.get('/city-boundaries', nationalCoverageAccess, async (req, res) => {
   const query = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 120) : '';
@@ -54,6 +107,70 @@ async function loadCityBoundary(reference, res) {
   return null;
 }
 
+async function saveCityCoverage(res, filter, boundary, confirmation = undefined) {
+  const $set = { coverageRef: boundary.id, coverageLabel: boundary.label, coverageBoundary: boundary.geometry, ...confirmation };
+  const $unset = confirmation ? {} : { coverageSource: '', coverageSourceCode: '', coverageConfirmedAt: '', coverageConfirmedBy: '' };
+  try {
+    const area = await Jurisdiction.findOneAndUpdate(filter, { $set, $unset }, { returnDocument: 'after', runValidators: true })
+      .select(areaFields).lean();
+    if (!area) return confirmation ? fail(res, 409, 'City coverage changed. Refresh this area before confirming a new boundary.')
+      : fail(res, 404, 'City not found.');
+    return res.json({ area });
+  } catch (error) {
+    if (error.code === 11000) return fail(res, 409, 'This boundary already routes reports to another city.');
+    if (error.code === 16755 || error.code === 16756) return fail(res, 422, 'This boundary could not be used for routing.');
+    throw error;
+  }
+}
+
+const localBoundaryRef = (geometry) => `file:${createHash('sha256').update(JSON.stringify(geometry)).digest('hex')}`;
+
+async function loadCityCatalog(req, res, next) {
+  if (req.staffScope?.type === 'municipality') return fail(res, 403, 'Ask your district or state administrator to confirm city coverage.');
+  if (!isObjectIdOrHexString(req.params.id)) return fail(res, 400, 'Choose a valid city.');
+  const filter = { ...jurisdictionFilter(req.staffScope), _id: req.params.id, type: 'municipality' };
+  const city = await Jurisdiction.findOne(filter).select('ancestorIds').lean();
+  if (!city) return fail(res, 404, 'City not found in your assigned area.');
+  const [active, parents] = await Promise.all([
+    getActiveMunicipalCatalog(),
+    Jurisdiction.find({ _id: { $in: city.ancestorIds } }).select('type name').lean(),
+  ]);
+  if (!active) return fail(res, 409, 'The national boundary catalog has not been loaded. Contact the national administrator.');
+  const stateKey = normalizeAreaName(parents.find(({ type }) => type === 'state')?.name);
+  const districtKey = normalizeDistrictName(parents.find(({ type }) => type === 'district')?.name);
+  if (!stateKey || !districtKey) return fail(res, 422, 'This city needs a state and district before you can select its boundary.');
+  req.cityCatalog = { filter, area: { stateKey, districtKey }, release: active.release };
+  next();
+}
+
+router.get('/:id/catalog-boundaries', loadCityCatalog, async (req, res) => {
+  const { release, area } = req.cityCatalog;
+  const query = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 100) : '';
+  const records = await searchMunicipalCatalog(release, area, query);
+  res.json({ results: records.map((record) => ({ id: record.code, label: municipalLabel(record) })) });
+});
+
+router.get('/:id/catalog-boundaries/:reference', loadCityCatalog, async (req, res) => {
+  const { release, area } = req.cityCatalog;
+  const record = await findMunicipalBoundary(release, area, req.params.reference);
+  if (!record) return fail(res, 404, 'Boundary not found in this district and state.');
+  res.json({ boundary: { id: record.code, label: municipalLabel(record), geometry: record.geometry, release, source: sourceLabel } });
+});
+
+router.patch('/:id/catalog-boundaries/:reference', loadCityCatalog, async (req, res) => {
+  const { release, area, filter } = req.cityCatalog;
+  const { reviewed, currentCoverageRef } = req.body;
+  if (reviewed !== true || (currentCoverageRef !== null && typeof currentCoverageRef !== 'string')) {
+    return fail(res, 400, 'Review the outline and confirm that it matches the city’s current service limits.');
+  }
+  if (req.body.release !== release) return fail(res, 409, 'The catalog was updated. Open the boundary again before confirming.');
+  const record = await findMunicipalBoundary(release, area, req.params.reference);
+  if (!record) return fail(res, 404, 'Boundary not found in this district and state.');
+  return saveCityCoverage(res, { ...filter, coverageRef: currentCoverageRef }, {
+    id: localBoundaryRef(record.geometry), label: municipalLabel(record), geometry: record.geometry,
+  }, { coverageSource: sourceLabel, coverageSourceCode: record.code, coverageConfirmedAt: new Date(), coverageConfirmedBy: req.user._id });
+});
+
 router.get('/city-boundaries/:reference', nationalCoverageAccess, async (req, res) => {
   const boundary = await loadCityBoundary(req.params.reference, res);
   if (boundary) res.json({ boundary });
@@ -70,23 +187,12 @@ router.patch('/:id/city-coverage', nationalCoverageAccess, async (req, res) => {
   if (geometry !== undefined) {
     const outline = normalizeCityGeometry(geometry);
     if (!outline || reference !== undefined) return fail(res, 400, 'Choose one valid Polygon or MultiPolygon boundary.');
-    const hash = createHash('sha256').update(JSON.stringify(outline)).digest('hex');
-    boundary = { id: `file:${hash}`, label: city.name, geometry: outline };
+    boundary = { id: localBoundaryRef(outline), label: city.name, geometry: outline };
   } else {
     boundary = await loadCityBoundary(reference, res);
   }
   if (!boundary) return;
-  try {
-    const area = await Jurisdiction.findOneAndUpdate(filter, { $set: {
-      coverageRef: boundary.id, coverageLabel: boundary.label, coverageBoundary: boundary.geometry,
-    } }, { returnDocument: 'after', runValidators: true }).select('name type parentId ancestorIds coverageRef coverageLabel').lean();
-    if (!area) return fail(res, 404, 'City not found.');
-    res.json({ area });
-  } catch (error) {
-    if (error.code === 11000) return fail(res, 409, 'This boundary already routes reports to another city.');
-    if (error.code === 16755 || error.code === 16756) return fail(res, 422, 'This boundary could not be used for routing.');
-    throw error;
-  }
+  return saveCityCoverage(res, filter, boundary);
 });
 
 router.post('/', async (req, res) => {

@@ -19,6 +19,7 @@ export type Account = {
   password: string;
   role: 'citizen' | 'admin';
   authorityId: string | null;
+  representativeWardId?: string | null;
   isEmailVerified: boolean;
   isPhoneVerified: boolean;
   isSuspended: boolean;
@@ -40,6 +41,7 @@ export type Report = {
   resolvedPhotoUrl: string;
   resolvedAt: string | null;
   awardedResolution: boolean;
+  staffRecognized?: boolean;
   status: string;
   priority: string;
   createdAt: string;

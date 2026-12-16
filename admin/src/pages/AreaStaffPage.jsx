@@ -31,7 +31,7 @@ export default function AreaStaffPage() {
   const [saving, setSaving] = useState(false);
   const [form, setForm] = useState(requestedTeam ? 'staff' : null);
   const [formError, setFormError] = useState('');
-  const [coverageCity, setCoverageCity] = useState(null);
+  const [citySetup, setCitySetup] = useState(null);
   const dialog = useRef(null);
   const staffHeading = useRef(null);
   const [areaDraft, setAreaDraft] = useState({ name: '', type: '', parentId: '' });
@@ -47,7 +47,11 @@ export default function AreaStaffPage() {
   const wardOptions = teams.filter((team) => !team.wardId && !team.municipalityId);
   const localBodies = areas.filter((area) => area.type === 'municipality');
   const selectedArea = areaById.get(staffArea);
+  const canReviewCoverage = !region || ['state', 'district'].includes(user.jurisdiction?.type);
   const formTitle = { area: 'areas.addArea', staff: 'areas.addStaff', link: 'areas.linkWard' }[form];
+  const roleGuide = !region ? 'areas.nationalGuide' : {
+    state: 'areas.stateGuide', district: 'areas.districtGuide', municipality: 'areas.cityGuide',
+  }[user.jurisdiction?.type];
 
   useEffect(() => {
     const element = dialog.current;
@@ -177,7 +181,7 @@ export default function AreaStaffPage() {
       <header className="admin-page-heading">
         <div>
           <h1 className="civic-page-heading">{t('areas.areaNav')}</h1>
-          <p className="civic-subtitle mt-1">{t('areas.intro')}</p>
+          <p className="civic-subtitle mt-1">{t(roleGuide || 'areas.intro')}</p>
         </div>
         <div className="admin-heading-actions">
           {types.length > 0 && <button type="button" disabled={loading || saving || failure} className="civic-button civic-button--secondary" onClick={() => openForm('area')}><MapPin size={16} aria-hidden="true" />{t('areas.addArea')}</button>}
@@ -229,9 +233,9 @@ export default function AreaStaffPage() {
           </footer>
         </form>}
       </dialog>
-      {coverageCity && <CityCoverageDialog area={coverageCity} onClose={() => setCoverageCity(null)} onSaved={(area) => {
+      {citySetup && <CityCoverageDialog area={citySetup.area} hierarchy={areaLabel(citySetup.area)} mode={citySetup.mode} onClose={() => setCitySetup(null)} onSaved={(area) => {
         setAreas((previous) => previous.map((item) => item._id === area._id ? area : item));
-        setCoverageCity(null);
+        setCitySetup(null);
         showToast(t('areas.saved'), 'success');
       }} />}
       <div className="admin-directory">
@@ -259,11 +263,22 @@ export default function AreaStaffPage() {
               {selectedArea && <button type="button" className="admin-filter-chip" onClick={() => { setStaffArea(''); setPage(1); }}><X size={14} aria-hidden="true" />{t('areas.allStaff')}</button>}
             </div>
             {selectedArea && <p className="atlas-muted mt-2 break-words text-sm">{areaLabel(selectedArea)}</p>}
-            {selectedArea?.type === 'municipality' && <div className="mt-3 flex flex-wrap items-center gap-2">
-              <span className="atlas-muted text-sm">{t(selectedArea.coverageRef ? 'areas.coverageActive' : 'areas.coverageMissing')}</span>
-              {!region && <button type="button" className="civic-button civic-button--secondary" onClick={() => setCoverageCity(selectedArea)}>
-                <MapPin size={16} aria-hidden="true" />{t('areas.cityCoverage')}
-              </button>}
+            {selectedArea?.type === 'municipality' && <div className="mt-3 space-y-2">
+              <p className="atlas-muted break-words text-sm">{t(selectedArea.coverageRef ? 'areas.coverageActive' : selectedArea.locationRef ? 'areas.cityLocationActive' : 'areas.locationMissing')}</p>
+              {canReviewCoverage && <div className="flex flex-wrap items-center gap-2">
+                <button type="button" className="civic-button civic-button--primary" onClick={() => setCitySetup({ area: selectedArea, mode: 'catalog' })}>
+                  <MapPin size={16} aria-hidden="true" />{t('areas.boundaryCatalog')}
+                </button>
+                {!region && <>
+                  <button type="button" className="civic-button civic-button--secondary" onClick={() => setCitySetup({ area: selectedArea, mode: 'location' })}>
+                    {t('areas.cityLocation')}
+                  </button>
+                  <button type="button" className="civic-button civic-button--secondary" onClick={() => setCitySetup({ area: selectedArea, mode: 'coverage' })}>
+                    {t('areas.cityCoverage')}
+                  </button>
+                </>}
+              </div>}
+              {selectedArea.locationLabel && <p className="atlas-muted break-words text-sm">{selectedArea.locationLabel}</p>}
             </div>}
           </header>
           {listState === 'loading' && <p role="status" className="admin-directory-state">{t('areas.loading')}</p>}

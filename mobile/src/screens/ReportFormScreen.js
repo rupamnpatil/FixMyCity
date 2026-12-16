@@ -1,49 +1,127 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   View, Text, TextInput, TouchableOpacity, StyleSheet,
   ScrollView, Image, Alert, ActivityIndicator,
 } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
+import * as Location from 'expo-location';
+import { AudioModule, RecordingPresets, setAudioModeAsync, useAudioRecorder } from 'expo-audio';
 import client from '../api/client';
 import { CATEGORIES } from '../utils/categories';
 import { COLORS, SPACING, RADIUS, SHADOWS } from '../utils/theme';
 
-export default function ReportFormScreen({ route, navigation }) {
-  const { location } = route.params;
+export default function ReportFormScreen({ navigation }) {
   const [category, setCategory] = useState('pothole');
   const [description, setDescription] = useState('');
   const [address, setAddress] = useState('');
   const [image, setImage] = useState(null);
+  const [voice, setVoice] = useState(null);
+  const [capture, setCapture] = useState(null);
+  const [phase, setPhase] = useState('idle');
   const [submitting, setSubmitting] = useState(false);
+  const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
+  const timer = useRef(null);
 
-  const pickImage = async () => {
-    const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
-    if (!permission.granted) return Alert.alert('Permission needed', 'Photo library access required.');
-    const result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ['images'], allowsEditing: true, quality: 0.7,
+  useEffect(() => () => {
+    clearTimeout(timer.current);
+    void setAudioModeAsync({ allowsRecording: false }).catch(() => {});
+  }, []);
+
+  const startCapture = async (modality) => {
+    const permission = await Location.requestForegroundPermissionsAsync();
+    if (!permission.granted) throw new Error('Allow location access to report where you are.');
+    const fix = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
+    const { longitude: lng, latitude: lat, accuracy } = fix.coords;
+    const { data } = await client.post('/reports/capture', {
+      lng, lat, accuracy, timestamp: fix.timestamp, modality,
     });
-    if (!result.canceled) setImage(result.assets[0]);
+    return { ...data, lat, lng };
   };
 
   const takePhoto = async () => {
-    const permission = await ImagePicker.requestCameraPermissionsAsync();
-    if (!permission.granted) return Alert.alert('Permission needed', 'Camera access required.');
-    const result = await ImagePicker.launchCameraAsync({ allowsEditing: true, quality: 0.7 });
-    if (!result.canceled) setImage(result.assets[0]);
+    setPhase('working');
+    try {
+      const permission = await ImagePicker.requestCameraPermissionsAsync();
+      if (!permission.granted) throw new Error('Allow camera access to take a report photo.');
+      const nextCapture = await startCapture('photo');
+      const result = await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 0.65, exif: false });
+      if (!result.canceled) {
+        setImage(result.assets[0]);
+        setVoice(null);
+        setCapture(nextCapture);
+      }
+    } catch (err) {
+      Alert.alert('Camera evidence', err.response?.data?.message || err.message);
+    } finally {
+      setPhase('idle');
+    }
+  };
+
+  const pendingRecording = useRef(null);
+  const stopVoice = async () => {
+    if (!pendingRecording.current) return;
+    const nextCapture = pendingRecording.current;
+    pendingRecording.current = null;
+    clearTimeout(timer.current);
+    setPhase('working');
+    try {
+      await recorder.stop();
+      if (!recorder.uri) throw new Error('No audio was recorded. Try again.');
+      const web = recorder.uri.startsWith('blob:');
+      const blob = web ? await fetch(recorder.uri).then((result) => result.blob()) : null;
+      setVoice({ uri: recorder.uri, blob });
+      setImage(null);
+      setCapture(nextCapture);
+    } catch (err) {
+      Alert.alert('Voice evidence', err.message);
+    } finally {
+      await setAudioModeAsync({ allowsRecording: false }).catch(() => {});
+      setPhase('idle');
+    }
+  };
+
+  const recordVoice = async () => {
+    setPhase('working');
+    try {
+      const permission = await AudioModule.requestRecordingPermissionsAsync();
+      if (!permission.granted) throw new Error('Allow microphone access to record a voice report.');
+      const nextCapture = await startCapture('voice');
+      await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
+      await recorder.prepareToRecordAsync();
+      recorder.record();
+      pendingRecording.current = nextCapture;
+      setPhase('recording');
+      timer.current = setTimeout(stopVoice, 45000);
+    } catch (err) {
+      await setAudioModeAsync({ allowsRecording: false }).catch(() => {});
+      setPhase('idle');
+      Alert.alert('Voice evidence', err.response?.data?.message || err.message);
+    }
   };
 
   const handleSubmit = async () => {
-    if (!description.trim()) return Alert.alert('Missing description', 'Please describe the issue.');
-    if (!image) return Alert.alert('Missing photo', 'Please attach a photo.');
+    if (!description.trim() && !voice) return Alert.alert('Missing description', 'Please describe the issue.');
+    if (!image && !voice) return Alert.alert('Evidence required', 'Take a photo or record a voice note.');
+    if (!capture || Date.parse(capture.expiresAt) <= Date.now()) {
+      return Alert.alert('Capture expired', 'Take a new photo or record again at the issue location.');
+    }
 
     setSubmitting(true);
     try {
       const formData = new FormData();
-      formData.append('photo', { uri: image.uri, name: 'report.jpg', type: 'image/jpeg' });
+      if (voice?.blob) {
+        const type = voice.blob.type.split(';')[0];
+        formData.append('voice', voice.blob.slice(0, voice.blob.size, type), `report.${type.split('/')[1]}`);
+      } else if (voice) {
+        formData.append('voice', { uri: voice.uri, name: 'report.m4a', type: 'audio/mp4' });
+      } else if (image.file) {
+        formData.append('photo', image.file);
+      } else {
+        formData.append('photo', { uri: image.uri, name: image.fileName || 'report.jpg', type: image.mimeType || 'image/jpeg' });
+      }
       formData.append('category', category);
-      formData.append('description', description);
-      formData.append('lng', String(location.lng));
-      formData.append('lat', String(location.lat));
+      formData.append('description', description.trim() || 'See private voice evidence.');
+      formData.append('captureId', capture.captureId);
       formData.append('address', address);
 
       const res = await client.post('/reports', formData);
@@ -53,8 +131,9 @@ export default function ReportFormScreen({ route, navigation }) {
       } else {
         Alert.alert('Report Submitted', 'You earned 10 civic points.');
       }
-      navigation.goBack();
+      navigation.replace('ReportDetail', { id: res.data.report._id });
     } catch (err) {
+      if (err.response?.status === 409) setCapture(null);
       Alert.alert('Error', err.response?.data?.message || 'Failed to submit');
     } finally {
       setSubmitting(false);
@@ -66,7 +145,7 @@ export default function ReportFormScreen({ route, navigation }) {
       <View style={styles.locationCard}>
         <Text style={styles.locationLabel}>Reported at</Text>
         <Text style={styles.locationCoords}>
-          {location.lat.toFixed(5)}°, {location.lng.toFixed(5)}°
+          {capture ? `${capture.lat.toFixed(5)}°, ${capture.lng.toFixed(5)}°` : 'GPS is captured with your evidence'}
         </Text>
       </View>
 
@@ -99,6 +178,7 @@ export default function ReportFormScreen({ route, navigation }) {
         onChangeText={setDescription}
         multiline
         numberOfLines={4}
+        maxLength={500}
       />
 
       <Text style={styles.sectionTitle}>Address (optional)</Text>
@@ -110,23 +190,24 @@ export default function ReportFormScreen({ route, navigation }) {
         onChangeText={setAddress}
       />
 
-      <Text style={styles.sectionTitle}>Evidence Photo</Text>
+      <Text style={styles.sectionTitle}>On-site evidence</Text>
       {image && <Image source={{ uri: image.uri }} style={styles.preview} />}
+      {voice && <Text style={styles.locationCoords}>Voice recording ready</Text>}
       <View style={styles.photoRow}>
-        <TouchableOpacity style={styles.photoBtn} onPress={takePhoto} activeOpacity={0.8}>
+        <TouchableOpacity style={styles.photoBtn} onPress={takePhoto} disabled={phase !== 'idle' || submitting} activeOpacity={0.8}>
           <Text style={styles.photoBtnLabel}>Camera</Text>
           <Text style={styles.photoBtnHint}>Capture</Text>
         </TouchableOpacity>
-        <TouchableOpacity style={styles.photoBtn} onPress={pickImage} activeOpacity={0.8}>
-          <Text style={styles.photoBtnLabel}>Gallery</Text>
-          <Text style={styles.photoBtnHint}>Choose</Text>
+        <TouchableOpacity style={styles.photoBtn} onPress={phase === 'recording' ? stopVoice : recordVoice} disabled={phase === 'working' || submitting} activeOpacity={0.8}>
+          <Text style={styles.photoBtnLabel}>{phase === 'recording' ? 'Stop recording' : 'Record voice'}</Text>
+          <Text style={styles.photoBtnHint}>Up to 45 seconds</Text>
         </TouchableOpacity>
       </View>
 
       <TouchableOpacity
-        style={[styles.submit, submitting && { opacity: 0.6 }]}
+        style={[styles.submit, (submitting || phase !== 'idle') && { opacity: 0.6 }]}
         onPress={handleSubmit}
-        disabled={submitting}
+        disabled={submitting || phase !== 'idle'}
         activeOpacity={0.85}
       >
         {submitting ? (

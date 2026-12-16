@@ -27,7 +27,7 @@ const getHostAddress = () => {
 };
 
 export const SERVER_HOST = getHostAddress();
-export const SERVER_URL = `http://${SERVER_HOST}:5000`;
+export const SERVER_URL = process.env.EXPO_PUBLIC_API_URL?.replace(/\/+$/, '') || `http://${SERVER_HOST}:5000`;
 export const API_URL = `${SERVER_URL}/api`;
 
 const client = axios.create({

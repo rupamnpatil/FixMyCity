@@ -10,7 +10,7 @@ const notificationSchema = new mongoose.Schema(
     },
     type: {
       type: String,
-      enum: ['report_status', 'ward_new_report', 'report_corroborated', 'announcement'],
+      enum: ['report_status', 'ward_new_report', 'report_corroborated', 'announcement', 'corporator_report', 'officer_appreciation'],
       default: 'report_status',
     },
     title: { type: String, required: true, maxlength: 140 },

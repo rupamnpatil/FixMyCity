@@ -720,14 +720,21 @@ test('live homepage and GIS show actual totals or unavailable states, with citiz
   const base = 'http://127.0.0.1:' + server.httpServer.address().port;
   let browser;
   try {
-    browser = await chromium.launch({ channel: process.env.FIXMYCITY_TEST_BROWSER || 'chrome', headless: true });
-    const context = await browser.newContext({ reducedMotion: 'reduce' });
+    browser = await chromium.launch({
+      channel: process.env.FIXMYCITY_TEST_BROWSER || 'chrome', headless: true,
+      args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'],
+    });
+    const context = await browser.newContext({ reducedMotion: 'reduce',
+      geolocation: { latitude: 19.711, longitude: 72.771, accuracy: 8 },
+      permissions: ['geolocation', 'camera', 'microphone'],
+    });
     const resident = { id: 'resident', role: 'citizen', name: 'Resident', isEmailVerified: true };
     const staff = { id: 'staff', role: 'admin', name: 'Municipal staff', isEmailVerified: true };
     let analyticsAvailable = true;
     let analyticsRequests = 0;
     let publicStatsAvailable = true;
-    let locationMode = 'error';
+    const captures = [];
+    const submittedEvidence = [];
     let repairEvidenceReady = false;
     const fixtureCity = { _id: 'coverage-city', name: 'Local Body A', type: 'municipality', ancestorIds: [] };
     const fixtureBoundary = {
@@ -804,15 +811,20 @@ test('live homepage and GIS show actual totals or unavailable states, with citiz
         return route.fulfill({ json: { reports: url.searchParams.get('q') === 'Ward 04 pothole' ? [oldReport] : [] } });
       }
       if (url.pathname === '/api/reports') {
+        if (route.request().method() === 'POST') {
+          submittedEvidence.push(route.request().postDataBuffer().toString());
+          return route.fulfill({ status: 201, json: { report: { _id: 'capture-report' } } });
+        }
         return route.fulfill({ json: { reports: [], totalCount: 0, totalPages: 1 } });
       }
-      if (url.pathname === '/api/reports/search/locations') {
-        if (locationMode === 'error') return route.fulfill({ status: 503, json: { success: false } });
-        const results = locationMode === 'empty' ? [] : [
-          { id: '1', label: 'Railway station, Ward 04', lat: 19.696, lng: 72.765 },
-          { id: '2', label: 'Ward 04 community centre', lat: 19.711, lng: 72.771 },
-        ];
-        return route.fulfill({ json: { results } });
+      if (url.pathname === '/api/reports/capture') {
+        captures.push(route.request().postDataJSON());
+        return route.fulfill({ status: 201, json: {
+          captureId: 'test-capture-' + captures.length, expiresAt: new Date(Date.now() + 60000).toISOString(),
+        } });
+      }
+      if (url.pathname === '/api/reports/capture-report') {
+        return route.fulfill({ json: { report: { ...oldReport, _id: 'capture-report', reporterId: { name: 'Citizen' }, isOwnReport: true } } });
       }
       if (url.pathname === '/api/users/me/stats') {
         return route.fulfill({ json: {
@@ -870,18 +882,35 @@ test('live homepage and GIS show actual totals or unavailable states, with citiz
     await page.getByText(oldReport.description, { exact: true }).waitFor();
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
 
+    await page.goto(base + '/app/report?lat=1&lng=1');
+    await page.getByText('The GPS pin appears after you capture your evidence.').waitFor();
+    assert.equal(await page.locator('input[type=file]').count(), 0);
+    assert.equal(await page.getByRole('searchbox', { name: 'Search for a report location' }).count(), 0);
+    await page.getByRole('button', { name: 'Open camera' }).click();
+    await page.getByRole('button', { name: 'Take photo', exact: true }).click();
+    await page.getByText('19.71100, 72.77100', { exact: true }).waitFor();
+    await page.locator('textarea').fill('Road surface damaged');
+    await page.getByRole('button', { name: 'Send Report', exact: true }).click();
+    await page.waitForURL('**/app/ticket/capture-report');
+    assert.equal(captures[0].modality, 'photo');
+    assert.equal(captures[0].lat, 19.711);
+    assert.match(submittedEvidence[0], /name="photo";/);
+    assert.match(submittedEvidence[0], /test-capture-1/);
+    assert.doesNotMatch(submittedEvidence[0], /name="lat"|name="lng"/);
+
     await page.goto(base + '/app/report');
-    const place = page.getByRole('searchbox', { name: 'Search for a report location' });
-    await place.fill('Ward 04');
-    await page.getByRole('button', { name: 'Find', exact: true }).click();
-    await page.getByText('Location search is temporarily unavailable.', { exact: false }).waitFor();
-    locationMode = 'empty';
-    await place.press('Enter');
-    await page.getByText('No places found.', { exact: false }).waitFor();
-    locationMode = 'results';
-    await place.press('Enter');
-    await page.getByRole('button', { name: 'Ward 04 community centre', exact: true }).click();
-    assert.equal(await page.getByLabel('Address or nearby landmark').inputValue(), 'Ward 04 community centre');
+    await page.getByRole('button', { name: 'Record voice instead' }).click();
+    await page.getByText('Recording · up to 45 seconds', { exact: true }).waitFor();
+    await page.locator('textarea').fill('A voice report for the same issue');
+    await page.getByRole('button', { name: 'Stop recording' }).click();
+    await page.locator('audio[aria-label="Your voice recording"]').waitFor();
+    await page.locator('textarea').clear();
+    await page.getByRole('button', { name: 'Send Report', exact: true }).click();
+    await page.waitForURL('**/app/ticket/capture-report');
+    assert.equal(captures[1].modality, 'voice');
+    assert.match(submittedEvidence[1], /name="voice";/);
+    assert.match(submittedEvidence[1], /test-capture-2/);
+    await page.goto(base + '/app/report');
     await page.getByRole('combobox', { name: 'Language' }).selectOption('mr');
     await page.getByRole('heading', { name: 'समस्या नोंदवा', exact: true }).waitFor();
     await page.goto(base + '/app/rewards');
@@ -1013,6 +1042,89 @@ test('live homepage and GIS show actual totals or unavailable states, with citiz
     await coverage.getByRole('button', { name: 'Use this boundary' }).click();
     await coverage.waitFor({ state: 'hidden' });
     assert.deepEqual(coverageRequest, { geometry: fixtureBoundary.geometry });
+  } finally {
+    await browser?.close();
+    await server.close();
+  }
+});
+
+test('a national admin can choose a city location and assign a report to its queue from a phone-sized screen', { timeout: 45000 }, async () => {
+  const server = await createServer({ mode: 'production', define: { 'import.meta.env.VITE_API_URL': '"/api"', 'import.meta.env.VITE_SOCKET_URL': '"/"' }, server: { host: '127.0.0.1', port: 0 } });
+  await server.listen();
+  const base = `http://127.0.0.1:${server.httpServer.address().port}`;
+  let browser;
+  try {
+    browser = await chromium.launch({ channel: process.env.FIXMYCITY_TEST_BROWSER || 'chrome', headless: true });
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' });
+    page.setDefaultTimeout(10000);
+    const user = { id: 'national', name: 'National administrator', role: 'admin' };
+    const city = { _id: 'location-city', name: 'Local Body A', type: 'municipality', ancestorIds: [] };
+    const location = { id: 'N9100', label: 'Local Body A, District A, State A, India' };
+    const catalogBoundary = { id: '1001', label: 'Local Body A, District A, State A', release: 'catalog-fixture', source: 'Boundary catalog fixture',
+      geometry: { type: 'Polygon', coordinates: [[[73, 19], [73.1, 19], [73.1, 19.1], [73, 19]]] } };
+    const report = { _id: 'needs-review', description: 'Damage to public property', category: 'vandalism', status: 'submitted', createdAt: '2025-01-01T00:00:00Z' };
+    let locationRequest;
+    let cityAssignmentRequest;
+    let boundaryRequest;
+    await page.route('**/*', (route) => {
+      const url = new URL(route.request().url());
+      if (url.origin !== base) return route.abort();
+      if (!url.pathname.startsWith('/api/')) return route.continue();
+      if (url.pathname === '/api/auth/me') return route.fulfill({ json: { user } });
+      if (url.pathname === '/api/jurisdictions') return route.fulfill({ json: { areas: [city] } });
+      if (url.pathname === '/api/jurisdictions/staff') return route.fulfill({ json: { staff: [], pages: 1 } });
+      if (url.pathname === '/api/jurisdictions/city-locations') return route.fulfill({ json: { results: [location] } });
+      if (url.pathname === `/api/jurisdictions/${city._id}/city-location`) {
+        locationRequest = route.request().postDataJSON();
+        return route.fulfill({ json: { area: { ...city, locationRef: location.id, locationLabel: location.label } } });
+      }
+      if (url.pathname === `/api/jurisdictions/${city._id}/catalog-boundaries`) return route.fulfill({ json: { results: [catalogBoundary] } });
+      if (url.pathname === `/api/jurisdictions/${city._id}/catalog-boundaries/${catalogBoundary.id}`) {
+        if (route.request().method() === 'GET') return route.fulfill({ json: { boundary: catalogBoundary } });
+        boundaryRequest = route.request().postDataJSON();
+        return route.fulfill({ json: { area: { ...city, coverageRef: 'file:test-coverage', coverageLabel: catalogBoundary.label } } });
+      }
+      if (url.pathname === `/api/reports/${report._id}`) return route.fulfill({ json: { report } });
+      if (url.pathname === `/api/reports/${report._id}/manage`) {
+        cityAssignmentRequest = route.request().postDataJSON();
+        return route.fulfill({ json: { report: { ...report, municipalityId: city } } });
+      }
+      return route.fulfill({ json: { authorities: [], reports: [], notifications: [] } });
+    });
+    await page.addInitScript((account) => {
+      sessionStorage.setItem('token', 'national-session');
+      sessionStorage.setItem('user', JSON.stringify(account));
+    }, user);
+    await page.goto(`${base}/admin/areas`);
+    await page.getByRole('button', { name: city.name, exact: true }).click();
+    await page.getByRole('button', { name: 'Set city location' }).click();
+    const cityLocation = page.getByRole('dialog', { name: 'Set city location' });
+    const saveLocation = cityLocation.getByRole('button', { name: 'Save city location' });
+    assert.equal(await saveLocation.isEnabled(), false);
+    await cityLocation.getByRole('searchbox', { name: 'Find a city or town' }).press('Enter');
+    await cityLocation.getByRole('button', { name: location.label }).click();
+    assert.equal(await cityLocation.locator('.leaflet-container').count(), 0);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    await saveLocation.click();
+    await cityLocation.waitFor({ state: 'hidden' });
+    await page.getByText(location.label, { exact: true }).waitFor();
+    assert.deepEqual(locationRequest, { reference: location.id });
+    await page.getByRole('button', { name: 'Find city boundary' }).click();
+    const catalog = page.getByRole('dialog', { name: 'Find city boundary' });
+    await catalog.getByRole('searchbox').press('Enter');
+    await catalog.getByRole('button', { name: catalogBoundary.label, exact: true }).click();
+    await catalog.locator('.leaflet-overlay-pane path').waitFor({ state: 'attached' });
+    const useBoundary = catalog.getByRole('button', { name: 'Use this boundary' });
+    assert.equal(await useBoundary.isEnabled(), false);
+    await catalog.getByRole('checkbox').check();
+    await useBoundary.click();
+    await catalog.waitFor({ state: 'hidden' });
+    assert.deepEqual(boundaryRequest, { release: catalogBoundary.release, reviewed: true, currentCoverageRef: null });
+    await page.goto(`${base}/admin?ticket=${report._id}`);
+    const savedAssignment = page.waitForResponse((response) => response.url().endsWith(`/reports/${report._id}/manage`) && response.ok());
+    await page.getByLabel('Send to city queue').selectOption(city._id);
+    await savedAssignment;
+    assert.deepEqual(cityAssignmentRequest, { municipalityId: city._id });
   } finally {
     await browser?.close();
     await server.close();

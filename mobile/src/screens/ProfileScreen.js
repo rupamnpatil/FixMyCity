@@ -1,7 +1,9 @@
 import React from 'react';
-import { View, Text, StyleSheet, ScrollView, TouchableOpacity, StatusBar } from 'react-native';
+import { View, Text, StyleSheet, ScrollView, TouchableOpacity, StatusBar, Linking, Alert } from 'react-native';
 import { useAuth } from '../context/AuthContext';
 import { COLORS, SPACING, RADIUS, SHADOWS } from '../utils/theme';
+
+const website = process.env.EXPO_PUBLIC_WEB_URL?.replace(/\/+$/, '') || 'https://www.fixmycity.website';
 
 export default function ProfileScreen({ navigation }) {
   const { user, logout } = useAuth();
@@ -10,6 +12,9 @@ export default function ProfileScreen({ navigation }) {
     { label: 'My Reports', hint: 'View submission history', screen: 'MyReports' },
     { label: 'Rewards & Points', hint: 'Badges and leaderboard', screen: 'Rewards' },
     { label: 'Emergency Contacts', hint: 'Quick-dial helplines', screen: 'EmergencyContacts' },
+    { label: 'Notifications', hint: 'Report updates and ward notices', screen: 'Notifications' },
+    { label: 'Support & FAQ', hint: 'Reporting and account help', url: `${website}/support` },
+    { label: 'Privacy Policy', hint: 'Location, evidence and account data', url: `${website}/privacy` },
   ];
 
   return (
@@ -44,7 +49,7 @@ export default function ProfileScreen({ navigation }) {
           <TouchableOpacity
             key={item.label}
             style={[styles.row, idx !== MENU.length - 1 && styles.rowBorder]}
-            onPress={() => navigation.navigate(item.screen)}
+            onPress={() => item.url ? Linking.openURL(item.url).catch(() => Alert.alert('Could not open the page')) : navigation.navigate(item.screen)}
             activeOpacity={0.7}
           >
             <View style={{ flex: 1 }}>

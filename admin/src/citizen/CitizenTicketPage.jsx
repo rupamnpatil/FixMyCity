@@ -14,10 +14,10 @@ import {
 import { MapContainer, TileLayer, Marker } from 'react-leaflet';
 import 'leaflet/dist/leaflet.css';
 import client from '../api/client';
+import ReportVoiceEvidence from '../components/ReportVoiceEvidence';
 import useSocket from '../hooks/useSocket';
 import RepairComparison from '../components/RepairComparison';
 import { issueLocationIcon } from '../utils/issueLocationIcon';
-import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { useToast } from '../context/ToastContext';
 import {
@@ -30,7 +30,6 @@ import {
 export default function CitizenTicketPage() {
   const { id } = useParams();
   const navigate = useNavigate();
-  const { user } = useAuth();
   const { t, locale, getCategoryLabel, getStatusLabel } = useLanguage();
   const { showToast, confirm } = useToast();
 
@@ -68,6 +67,11 @@ export default function CitizenTicketPage() {
         setReport((prev) => ({
           ...u,
           hasUpvoted: typeof u.hasUpvoted === 'boolean' ? u.hasUpvoted : prev?.hasUpvoted,
+          isOwnReport: u.isOwnReport ?? prev?.isOwnReport,
+          corroborations: u.corroborations?.map((item) => ({
+            ...item,
+            canPlayVoice: item.canPlayVoice ?? prev?.corroborations?.find((old) => old._id === item._id)?.canPlayVoice,
+          })),
         }));
       }
     },
@@ -199,10 +203,7 @@ export default function CitizenTicketPage() {
     );
   }
 
-  const currentUserId = user?.id || user?._id;
-  const isOwner = Boolean(
-    report.reporterId?._id && String(report.reporterId._id) === String(currentUserId)
-  );
+  const isOwner = Boolean(report.isOwnReport);
   const count =
     typeof report.upvoteCount === 'number' ? report.upvoteCount : report.upvotes?.length || 0;
   const coords = report.location?.coordinates;
@@ -350,6 +351,12 @@ export default function CitizenTicketPage() {
             </div>
           )}
 
+          {report.hasVoice && isOwner && <ReportVoiceEvidence key={report._id} reportId={report._id} />}
+          {report.hasVoice && !isOwner && <p className="text-sm text-slate-600">Private voice evidence attached</p>}
+          {Number.isFinite(report.resolutionMinutes) && <p className="text-sm font-semibold text-emerald-800">
+            Resolved in {Math.floor(report.resolutionMinutes / 60)}h {report.resolutionMinutes % 60}m
+          </p>}
+
           {/* Embedded Mini Map */}
           {hasCoords && (
             <div className="h-52 rounded-xl overflow-hidden border border-slate-200">
@@ -398,6 +405,7 @@ export default function CitizenTicketPage() {
                       <p className="text-[10px] text-slate-400 mt-1">
                         {new Date(c.createdAt).toLocaleDateString(locale)}
                       </p>
+                      {c.canPlayVoice && <ReportVoiceEvidence reportId={report._id} evidenceId={c._id} />}
                     </div>
                   </div>
                 ))}

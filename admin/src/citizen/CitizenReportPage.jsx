@@ -22,6 +22,7 @@ import { CATEGORIES, isReportCategory, readReportPosition } from '../utils/civic
 import { issueLocationIcon } from '../utils/issueLocationIcon';
 import { makeEvidenceJpeg } from '../utils/evidencePhoto';
 import ReportCamera from '../components/ReportCamera';
+import ReportVoiceRecorder from '../components/ReportVoiceRecorder';
 
 const defaultMapCenter = demoMode ? [18.5099, 73.8081] : [19.6967, 72.765];
 const MAX_PHOTO_BYTES = 5 * 1024 * 1024;
@@ -85,9 +86,12 @@ export default function CitizenReportPage() {
   const [category, setCategory] = useState(() => isReportCategory(initialCategory) ? initialCategory : 'pothole');
   const [description, setDescription] = useState('');
   const [address, setAddress] = useState('');
-  const [position, setPosition] = useState(() => readReportPosition(linkedLocation.lat, linkedLocation.lng));
+  const [position, setPosition] = useState(() => demoMode ? readReportPosition(linkedLocation.lat, linkedLocation.lng) : null);
   const [flyTarget, setFlyTarget] = useState(null);
   const [photoFile, setPhotoFile] = useState(null);
+  const [voiceFile, setVoiceFile] = useState(null);
+  const [capture, setCapture] = useState(null);
+  const [recording, setRecording] = useState(false);
   const [originalSize, setOriginalSize] = useState(0);
   const [previewUrl, setPreviewUrl] = useState('');
   const [preparingPhoto, setPreparingPhoto] = useState(false);
@@ -99,11 +103,12 @@ export default function CitizenReportPage() {
   const addressEdited = useRef(false);
   const pinRevision = useRef(0);
   useEffect(() => {
-    if (!photoFile) return;
-    const url = URL.createObjectURL(photoFile);
+    const file = photoFile || voiceFile;
+    if (!file) return;
+    const url = URL.createObjectURL(file);
     setPreviewUrl(url);
     return () => URL.revokeObjectURL(url);
-  }, [photoFile]);
+  }, [photoFile, voiceFile]);
   useEffect(() => () => { pinRevision.current += 1; }, []);
 
   // Look up an address only after a pin is chosen.
@@ -123,14 +128,13 @@ export default function CitizenReportPage() {
     return () => controller.abort();
   }, [position]);
 
-  // Pre-submit 50m duplicate detector
   useEffect(() => {
     if (!position) return;
     let active = true;
     const [lat, lng] = position;
     client
       .get(
-        `/reports/nearby?lat=${lat}&lng=${lng}&radius=50&category=${category}&activeOnly=true`
+        `/reports/nearby?lat=${lat}&lng=${lng}&radius=15&category=${category}&activeOnly=true`
       )
       .then((res) => {
         if (active) {
@@ -179,14 +183,50 @@ export default function CitizenReportPage() {
   };
 
 
-  const acceptPhoto = (file, sourceSize = file.size) => {
+  const startCapture = async (modality) => {
+    try {
+      const fix = await new Promise((resolve, reject) => {
+        if (!navigator.geolocation) { reject(new Error('Location unavailable')); return; }
+        navigator.geolocation.getCurrentPosition(resolve, reject, { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 });
+      });
+      const { longitude: lng, latitude: lat, accuracy } = fix.coords;
+      const { data } = await client.post('/reports/capture', { lng, lat, accuracy, timestamp: fix.timestamp, modality });
+      return { ...data, point: [lat, lng] };
+    } catch (err) {
+      showToast(err.response?.data?.message || 'Allow location access and try again at the issue location.', 'error');
+      throw err;
+    }
+  };
+
+  const applyCapture = (nextCapture) => {
+    setCapture(nextCapture || null);
+    if (nextCapture) {
+      choosePosition(nextCapture.point);
+      setFlyTarget(nextCapture.point);
+    }
+  };
+
+  const acceptPhoto = (file, sourceSize = file.size, nextCapture) => {
     if (file.size > MAX_PHOTO_BYTES) {
       setPhotoError('reportForm.photoTooLarge');
       return;
     }
     setPhotoError('');
     setPhotoFile(file);
+    setVoiceFile(null);
+    applyCapture(nextCapture);
     setOriginalSize(sourceSize);
+  };
+
+  const acceptVoice = (file, nextCapture) => {
+    if (file.size > MAX_PHOTO_BYTES) {
+      showToast('This recording exceeds 5 MB. Try a shorter recording.', 'error');
+      return;
+    }
+    setPhotoError('');
+    setPhotoFile(null);
+    setVoiceFile(file);
+    applyCapture(nextCapture);
   };
 
   const handlePhotoSelect = async (e) => {
@@ -207,7 +247,7 @@ export default function CitizenReportPage() {
 
   const handleUpvoteExisting = async () => {
     if (!nearbyMatch || submitting) return;
-    if (nearbyMatch.hasUpvoted || nearbyMatch.reporterId?._id === (user.id || user._id)) {
+    if (nearbyMatch.hasUpvoted || nearbyMatch.isOwnReport) {
       navigate(`/app/ticket/${nearbyMatch._id}`);
       return;
     }
@@ -225,36 +265,42 @@ export default function CitizenReportPage() {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (preparingPhoto || submitting) return;
+    if (preparingPhoto || submitting || recording) return;
     if (!position) {
       locationSearchInput.current?.focus();
-      return showToast(t('reportForm.pinRequired'), 'error');
+      return showToast(demoMode ? t('reportForm.pinRequired') : 'Capture evidence to verify the issue location.', 'error');
     }
-    if (!photoFile) {
-      return showToast(t('citizenUI.photoFirst'), 'error');
+    if (!photoFile && !voiceFile) {
+      return showToast('Take a photo or record a voice report.', 'error');
     }
-    if (!description.trim()) {
+    if (!demoMode && (!capture || Date.parse(capture.expiresAt) <= Date.now())) {
+      return showToast('This capture expired. Take a new photo or record again.', 'error');
+    }
+    if (!description.trim() && !voiceFile) {
       return showToast(t('citizenUI.describe'), 'error');
     }
     setSubmitting(true);
     try {
       const fd = new FormData();
       fd.append('category', category);
-      fd.append('description', description.trim());
-      fd.append('lat', String(position[0]));
-      fd.append('lng', String(position[1]));
+      fd.append('description', description.trim() || 'See private voice evidence.');
+      if (demoMode) {
+        fd.append('lat', String(position[0]));
+        fd.append('lng', String(position[1]));
+      } else fd.append('captureId', capture.captureId);
       fd.append('address', address.trim());
-      fd.append('photo', photoFile);
+      fd.append(voiceFile ? 'voice' : 'photo', voiceFile || photoFile);
 
       const res = await client.post('/reports', fd);
       showToast(
         res.data?.merged
           ? res.data.message || t('citizenUI.photoAdded')
-          : 'Report submitted and routed!',
+          : 'Report submitted.',
         'success'
       );
       navigate(`/app/ticket/${res.data.report._id}`, { replace: true });
     } catch (err) {
+      if (err.response?.status === 409) setCapture(null);
       showToast(err.response?.data?.message || t('citizenUI.submitError'), 'error');
     } finally {
       setSubmitting(false);
@@ -285,7 +331,7 @@ export default function CitizenReportPage() {
     <form onSubmit={handleSubmit} className="civic-report-form mx-auto grid max-w-6xl gap-4">
       <div className="civic-report-header py-2">
         <h1 className="civic-page-heading">{t('reportForm.title')}</h1>
-        <p className="civic-subtitle mt-1">{t('reportForm.subtitle')}</p>
+        <p className="civic-subtitle mt-1">{t(demoMode ? 'reportForm.subtitle' : 'help.reportA')}</p>
       </div>
 
       {/* Category */}
@@ -320,9 +366,9 @@ export default function CitizenReportPage() {
       {/* Photo Upload */}
       <div className="civic-report-photo civic-panel space-y-3 p-4 sm:p-5" role="group" aria-labelledby="report-evidence-label">
         <p id="report-evidence-label" className="text-sm font-bold text-slate-700">
-          {t('reportForm.photoLabel')}
+          {demoMode ? t('reportForm.photoLabel') : 'On-site evidence'}
         </p>
-        <label className="relative flex min-h-36 cursor-pointer flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-emerald-200 bg-emerald-50/65 p-4 text-center transition-colors hover:border-emerald-500 hover:bg-emerald-50 focus-within:ring-2 focus-within:ring-emerald-700">
+        {demoMode ? <label className="relative flex min-h-36 cursor-pointer flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-emerald-200 bg-emerald-50/65 p-4 text-center transition-colors hover:border-emerald-500 hover:bg-emerald-50 focus-within:ring-2 focus-within:ring-emerald-700">
           {previewUrl ? <img src={previewUrl} alt={t('reportForm.photoPreview')} onError={() => setPreviewUrl('')} className="max-h-60 max-w-full rounded-xl object-contain" />
             : <ImagePlus size={26} className="text-emerald-800" aria-hidden="true" />}
           <span className="text-sm font-bold text-emerald-900">{t(photoFile ? 'reportForm.replacePhoto' : 'reportForm.choosePhoto')}</span>
@@ -335,8 +381,13 @@ export default function CitizenReportPage() {
             disabled={preparingPhoto || submitting}
             className="absolute inset-0 z-10 size-full cursor-pointer opacity-0 disabled:cursor-wait"
           />
-        </label>
-        <ReportCamera disabled={preparingPhoto || submitting} onCapture={acceptPhoto} />
+        </label> : <p className="text-sm text-slate-600">At the issue location, take a photo or record a short voice note. FixMyCity uses your device location to route the report.</p>}
+        {!demoMode && photoFile && previewUrl && <img src={previewUrl} alt={t('reportForm.photoPreview')} className="max-h-60 max-w-full rounded-xl object-contain" />}
+        {voiceFile && previewUrl && <audio aria-label="Your voice recording" controls src={previewUrl} className="w-full" />}
+        <div className="flex flex-wrap items-start gap-2">
+          <ReportCamera disabled={preparingPhoto || submitting || recording} beforeCapture={demoMode ? undefined : () => startCapture('photo')} onCapture={acceptPhoto} />
+          {!demoMode && <ReportVoiceRecorder disabled={submitting} beforeCapture={() => startCapture('voice')} onCapture={acceptVoice} onBusyChange={setRecording} />}
+        </div>
         {preparingPhoto && <p role="status" className="text-sm text-slate-600">{t('reportForm.preparingPhoto')}</p>}
         {!preparingPhoto && photoFile && <p role="status" className="break-words text-sm text-slate-600">
           {t('reportForm.photoReady')}{!previewUrl && ` · ${photoFile.name}`} · {t('reportForm.photoSize')
@@ -351,14 +402,14 @@ export default function CitizenReportPage() {
           <label className="text-sm font-bold text-slate-700">
             {t('reportForm.locationLabel')}
           </label>
-          <button
+          {demoMode && <button
             type="button"
             onClick={handleUseGps}
             className="inline-flex min-h-11 items-center gap-1.5 px-3 py-1.5 rounded-xl bg-teal-50 text-[#0F766E] border border-teal-200 text-xs font-extrabold cursor-pointer hover:bg-teal-100"
           >
             <Crosshair className="w-3.5 h-3.5" aria-hidden="true" />
             <span>{t('reportForm.gpsBtn')}</span>
-          </button>
+          </button>}
         </div>
 
         <div role="status" className={`flex items-start gap-2 rounded-xl border px-3 py-2.5 text-sm ${
@@ -369,17 +420,17 @@ export default function CitizenReportPage() {
             <p className="font-bold">{t(position ? 'reportForm.pinSelected' : 'reportForm.noPin')}</p>
             {position ? (
               <p dir="ltr" className="text-xs tabular-nums">{position[0].toFixed(5)}, {position[1].toFixed(5)}</p>
-            ) : <p className="text-xs leading-relaxed">{t('reportForm.pickPin')}</p>}
+            ) : <p className="text-xs leading-relaxed">{demoMode ? t('reportForm.pickPin') : 'The GPS pin appears after you capture your evidence.'}</p>}
           </div>
         </div>
 
-        <LocationSearch label={t('citizenUI.mapSearch')} inputRef={locationSearchInput} autocomplete onSelect={(result) => {
+        {demoMode && <LocationSearch label={t('citizenUI.mapSearch')} inputRef={locationSearchInput} autocomplete onSelect={(result) => {
           const next = [result.lat, result.lng];
           choosePosition(next, result.label);
           setFlyTarget(next);
-        }} />
+        }} />}
 
-        <div className="isolate h-64 overflow-hidden rounded-xl border border-slate-200 lg:h-72">
+        {(demoMode || position) && <div className="isolate h-64 overflow-hidden rounded-xl border border-slate-200 lg:h-72">
           <MapContainer
             center={position || defaultMapCenter}
             zoom={14}
@@ -395,9 +446,9 @@ export default function CitizenReportPage() {
               }
             />
             <Recenter center={flyTarget} />
-            <PinPicker position={position} onChange={choosePosition} />
+            {demoMode ? <PinPicker position={position} onChange={choosePosition} /> : position && <Marker position={position} icon={issueLocationIcon} />}
           </MapContainer>
-        </div>
+        </div>}
 
         {position && (
           <div className="space-y-1.5">
@@ -428,7 +479,7 @@ export default function CitizenReportPage() {
                 <p className="text-[11px] text-amber-800 line-clamp-1">
                   <Link to={`/app/ticket/${nearbyMatch._id}`} className="font-semibold underline">{nearbyMatch.description}</Link>
                 </p>
-                <p className="text-[10px] text-amber-700 mt-0.5">{t('reportForm.duplicateHint')}</p>
+                <p className="text-[10px] text-amber-700 mt-0.5">{t(demoMode ? 'reportForm.duplicateHint' : 'reportForm.nearbyEvidence')}</p>
               </div>
             </div>
             <button
@@ -438,7 +489,7 @@ export default function CitizenReportPage() {
               className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-extrabold cursor-pointer"
             >
               <ThumbsUp className="w-3.5 h-3.5" />
-              <span>{nearbyMatch.hasUpvoted || nearbyMatch.reporterId?._id === (user.id || user._id) ? t('citizenUI.seeExisting') : t('citizenUI.voteExisting')}</span>
+              <span>{nearbyMatch.hasUpvoted || nearbyMatch.isOwnReport ? t('citizenUI.seeExisting') : t('citizenUI.voteExisting')}</span>
             </button>
           </div>
         )}
@@ -452,7 +503,7 @@ export default function CitizenReportPage() {
         <textarea
           id="report-description"
           rows={4}
-          required
+          required={!voiceFile}
           maxLength={500}
           value={description}
           onChange={(e) => setDescription(e.target.value)}
@@ -468,7 +519,7 @@ export default function CitizenReportPage() {
         className="civic-report-submit civic-button civic-button--primary w-full disabled:opacity-50"
       >
         <Send className="w-4 h-4" />
-        <span>{t(submitting ? 'reportForm.sending' : nearbyMatch ? 'reportForm.addPhotoToReport' : 'reportForm.submitBtn')}</span>
+        <span>{t(submitting ? 'reportForm.sending' : nearbyMatch ? (demoMode ? 'reportForm.addPhotoToReport' : 'reportForm.addEvidenceToReport') : 'reportForm.submitBtn')}</span>
       </button>
     </form>
   );

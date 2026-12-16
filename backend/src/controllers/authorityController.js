@@ -220,6 +220,7 @@ exports.deleteAuthority = async (req, res) => {
   await Promise.all([
     Report.updateMany({ authorityId: id }, { $set: { authorityId: null } }),
     User.updateMany({ 'residence.wardId': id }, { $set: { 'residence.wardId': null, 'residence.emailAlerts': false } }),
+    User.updateMany({ representativeWardId: id }, { $set: { representativeWardId: null } }),
   ]);
 
   res.json({ success: true, message: 'Municipal zone deleted.', id });

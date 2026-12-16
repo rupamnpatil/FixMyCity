@@ -19,7 +19,6 @@ export default function MapScreen({ navigation }) {
 
   const [reports, setReports] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [selectedLocation, setSelectedLocation] = useState(null);
   const [userLocation, setUserLocation] = useState(null);
   const [mapCenter, setMapCenter] = useState(DEFAULT_CENTER);
 
@@ -156,13 +155,6 @@ export default function MapScreen({ navigation }) {
     title: `${r.category.toUpperCase()}: ${r.description}`,
   }));
 
-  if (selectedLocation) {
-    markers.push({
-      latLng: [selectedLocation.lat, selectedLocation.lng],
-      title: 'New report location',
-    });
-  }
-
   return (
     <View style={styles.root}>
       <StatusBar barStyle="dark-content" />
@@ -177,7 +169,6 @@ export default function MapScreen({ navigation }) {
           center={mapCenter}
           zoom={14}
           mapRef={mapRef}
-          onMapClick={(c) => setSelectedLocation({ lat: c.lat, lng: c.lng })}
         />
       )}
 
@@ -203,35 +194,9 @@ export default function MapScreen({ navigation }) {
         </View>
       </TouchableOpacity>
 
-      {/* Hint pill */}
-      {!selectedLocation && (
-        <View style={styles.hint}>
-          <Text style={styles.hintText}>Tap anywhere on the map to report an issue</Text>
-        </View>
-      )}
-
-      {/* Pin-drop bottom sheet */}
-      {selectedLocation && (
-        <View style={styles.sheet}>
-          <View style={styles.handle} />
-          <Text style={styles.sheetLabel}>Selected Location</Text>
-          <Text style={styles.sheetCoords}>
-            {selectedLocation.lat.toFixed(5)}°, {selectedLocation.lng.toFixed(5)}°
-          </Text>
-
-          <TouchableOpacity
-            style={styles.primaryBtn}
-            activeOpacity={0.85}
-            onPress={() => navigation.navigate('ReportForm', { location: selectedLocation })}
-          >
-            <Text style={styles.primaryBtnText}>Report Issue Here</Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity onPress={() => setSelectedLocation(null)} style={styles.cancel}>
-            <Text style={styles.cancelText}>Cancel</Text>
-          </TouchableOpacity>
-        </View>
-      )}
+      <TouchableOpacity style={styles.hint} accessibilityRole="button" onPress={() => navigation.navigate('ReportForm')}>
+        <Text style={styles.hintText}>Report an issue at my location</Text>
+      </TouchableOpacity>
 
       {/* ── Full-screen search modal ── */}
       <Modal

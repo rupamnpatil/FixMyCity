@@ -46,6 +46,8 @@ export default function PrivacyPolicyPage() {
             <li>{t('privacy.code')}</li>
           </ul>
           <p>{t('privacy.ads')}</p>
+          <p>{t('privacy.reporterVisibility')}</p>
+          <p>{t('privacy.voiceVisibility')}</p>
         </section>
 
         <section className="space-y-2 text-sm leading-relaxed text-slate-600">
@@ -53,6 +55,7 @@ export default function PrivacyPolicyPage() {
           <ul className="list-disc pl-5 space-y-1">
             <li>{t('privacy.where')}</li>
             <li>{t('privacy.camera')}</li>
+            <li>{t('privacy.microphone')}</li>
           </ul>
         </section>
 

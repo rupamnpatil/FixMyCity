@@ -89,8 +89,8 @@ export default function MyReportsScreen({ navigation }) {
                   day: 'numeric', month: 'short', year: 'numeric',
                 })}
               </Text>
-              {item.upvotes?.length > 0 && (
-                <Text style={styles.upvotes}>▲ {item.upvotes.length}</Text>
+              {item.upvoteCount > 0 && (
+                <Text style={styles.upvotes}>▲ {item.upvoteCount}</Text>
               )}
             </View>
           </View>
