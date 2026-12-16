@@ -39,6 +39,7 @@ const userSchema = new mongoose.Schema(
     resetOtpLastSentAt: { type: Date, default: null, select: false },
     tokenVersion: { type: Number, default: 0 },
     isSuspended: { type: Boolean, default: false },
+    representativeWardId: { type: mongoose.Schema.Types.ObjectId, ref: 'Authority', default: null, index: true },
     authorityId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'Authority',

@@ -471,6 +471,26 @@ Import the Postman collection from `docs/postman_collection.json` and run the re
 
 ### Two-district web pilot
 
+#### National municipal boundary catalog
+
+Keep the full `SBM_ULBs.geojson` file from the [bharatlas urban local body layer](https://bharatlas.com/view/sbm_ulbs). The nationwide file is the input for the catalog command. The individual city files can be used through **Set city coverage** when an administrator has a verified boundary already.
+
+From `backend`, check the nationwide file first. The first command checks it locally without connecting to MongoDB. Once `backend/.env` points to your staging database, the second command publishes the catalog there. The catalog is available immediately after a complete import. Publication does not activate city coverage or create administrator accounts.
+
+```powershell
+npm run catalog:municipal -- "C:\Users\ASUS\Downloads\SBM_ULBs (4).geojson"
+npm run catalog:municipal -- "C:\Users\ASUS\Downloads\SBM_ULBs (4).geojson" --apply
+```
+
+1. **National admin** adds states or union territories in **Areas and staff** and appoints state admins. The national admin can also appoint staff in lower areas and use **Needs attention** to send unmatched reports to the correct city queue.
+2. **State admin** adds districts under their assigned state, appoints district admins and can check coverage for cities in their state.
+3. **District admin** adds a city using **Local body**, selects it, and opens **Find city boundary**. The catalog offers shapes from the city's state and district. Clear the search to browse that district. Preview the outline, compare it to the city's current service limits and confirm before using it. Appoint the city admin from the same area.
+4. **City admin** works the city's queue under **Manage Reports**. City admins can appoint officers to their local teams and can resolve reports with repair evidence. District and state admins can see reports from the areas below them.
+
+The catalog skips records with missing identity fields, repeated source codes or unsupported geometry. Check places that are missing and verify boundaries with their local bodies. If a city is missing from the catalog, a national admin can upload a verified single-city GeoJSON. Use **Wards and teams → Test routing** to test pins inside, near the edge and outside any coverage you activate.
+
+For city-based routing, set `GEOCODER_BASE_URL` on the backend to a dedicated Nominatim-compatible service that provides `/search`, `/lookup`, and `/reverse`. In **Areas and staff**, select a city under its district, choose **Set city location**, and save the matching result. Use **Add staff** to appoint the city admin. A report can route to the city's queue from its GPS pin without a ward. Existing linked wards and saved city coverage take priority. A national admin can move an unassigned report from **Needs attention** to a city queue. Test pins at the city centre and near its edges because reverse geocoding uses the closest suitable mapped feature. [Nominatim reverse lookup](https://nominatim.org/release-docs/latest/api/Reverse/#how-it-works)
+
 1. Run the isolated rehearsal from `backend` with a local MongoDB listener and set `FIXMYCITY_PILOT_MONGO_PORT` to that listener’s port. Run `npm run test:pilot`. It uses a new temporary database on `127.0.0.1`, sample photos, and simulated email and photo delivery.
 2. On the staging website, sign in as the National Super Admin. In **Areas and staff**, add the approved states, districts, and local bodies. Appoint the staff responsible for each area. Use municipality-approved ward boundaries when creating or linking wards, then assign officers to each pilot department.
 3. In **Wards and teams → Test routing**, check pins inside each ward, near its edge, and outside the pilot area. With an approved test citizen, submit a report, resolve it with repair proof, and verify that the citizen receives the update. Confirm district and ward staff cannot open or reassign the other district’s report. Use the staging services for these checks before any live rollout.

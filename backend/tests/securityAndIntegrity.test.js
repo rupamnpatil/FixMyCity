@@ -10,7 +10,7 @@ process.env.NODE_ENV = 'test';
 
 const upload = require('../src/middleware/upload');
 const errorHandler = require('../src/middleware/errorHandler');
-const { uploadToCloudinary } = require('../src/config/cloudinary');
+const { cloudinary, uploadToCloudinary, uploadPrivateVoice } = require('../src/config/cloudinary');
 const {
   computePolygonArea,
   findAuthorityForLocation,
@@ -21,6 +21,7 @@ const Authority = require('../src/models/Authority');
 const Jurisdiction = require('../src/models/Jurisdiction');
 const User = require('../src/models/User');
 const Report = require('../src/models/Report');
+const ReportCapture = require('../src/models/ReportCapture');
 const { protect } = require('../src/middleware/auth');
 const authController = require('../src/controllers/authController');
 const { deleteAuthority } = require('../src/controllers/authorityController');
@@ -110,19 +111,21 @@ test('report search matches separate terms before pagination and keeps ward and 
   assert.equal(citizenFilter.$and.length, 2);
   assert.deepEqual(citizenFilter.$and[0].$or[1], { address: /palghar/i });
   assert.deepEqual(citizenFilter.$and[1].$or[2], { category: /pothole/i });
-  assert.deepEqual(users.mock.calls[0].arguments[0], { name: /palghar/i });
+  assert.equal(users.mock.calls.length, 0);
 
   await reportController.getAllReports({ user: { authorityId: wardId }, query: { q: '#00000001' } }, makeRes());
   const adminFilter = reportFind.mock.calls[1].arguments[0];
   assert.equal(adminFilter.authorityId, wardId);
   assert.equal(adminFilter.$and[0].$or.at(-1).$expr.$regexMatch.regex.source, '00000001$');
-  assert.deepEqual(users.mock.calls[2].arguments[0].$or[1], { phone: /#00000001/i });
+  assert.equal(users.mock.calls.length, 0);
 
   await reportController.getAllReports({ user: { authorityId: wardId }, query: { q: 'market garbage' } }, makeRes());
   const categoryFilter = reportFind.mock.calls[2].arguments[0];
   assert.equal(categoryFilter.authorityId, wardId);
   assert.deepEqual(categoryFilter.$and[0].$or[1], { address: /market/i });
   assert.deepEqual(categoryFilter.$and[1].$or.at(-1), { category: { $in: ['sanitation'] } });
+  await reportController.getAllReports({ user: { role: 'admin' }, query: { q: 'reporter' } }, makeRes());
+  assert.deepEqual(users.mock.calls[0].arguments[0].$or[1], { phone: /reporter/i });
 });
 
 test('location lookup distinguishes provider failures from an empty result', async (t) => {
@@ -300,10 +303,10 @@ test('rankings select no email or phone fields even for ward officers', async (t
   const res = makeRes();
   await userController.getLeaderboard({ user: { role: 'admin', authorityId: 'ward-a' } }, res);
   assert.deepEqual(res.body.leaderboard, []);
-  assert.deepEqual(select.mock.calls[0].arguments[0].split(' '), ['name', 'isPhoneVerified', 'isEmailVerified', 'points', 'badges']);
+  assert.deepEqual(select.mock.calls[0].arguments[0].split(' '), ['points', 'badges']);
 });
 
-test('ticket details keep citizen contact fields scoped to the assigned ward staff', async (t) => {
+test('ticket details only show reporter identity to Super Admin', async (t) => {
   const report = {
     _id: 'ticket-a',
     authorityId: { _id: 'ward-a' },
@@ -313,8 +316,12 @@ test('ticket details keep citizen contact fields scoped to the assigned ward sta
   const citizen = makeRes();
   await reportController.getReportById({ params: { id: report._id }, user: { _id: 'resident-b', role: 'citizen' } }, citizen);
   assert.equal(citizen.statusCode, 200);
-  assert.equal(citizen.body.report.reporterId.name, 'Resident');
-  for (const field of ['email', 'phone', 'fcmToken']) assert.equal(field in citizen.body.report.reporterId, false);
+  assert.deepEqual(citizen.body.report.reporterId, { name: 'Citizen' });
+  assert.equal(citizen.body.report.isOwnReport, false);
+  const owner = makeRes();
+  await reportController.getReportById({ params: { id: report._id }, user: { _id: 'resident-a', role: 'citizen' } }, owner);
+  assert.equal(owner.body.report.isOwnReport, true);
+  assert.deepEqual(owner.body.report.reporterId, { name: 'Citizen' });
 
   const otherWard = makeRes();
   await reportController.getReportById({ params: { id: report._id }, user: { role: 'admin', authorityId: { _id: 'ward-b' } } }, otherWard);
@@ -324,7 +331,11 @@ test('ticket details keep citizen contact fields scoped to the assigned ward sta
   const assignedWard = makeRes();
   await reportController.getReportById({ params: { id: report._id }, user: { role: 'admin', authorityId: { _id: 'ward-a' } } }, assignedWard);
   assert.equal(assignedWard.statusCode, 200);
-  assert.equal(assignedWard.body.report.reporterId.email, 'resident@example.com');
+  assert.deepEqual(assignedWard.body.report.reporterId, { name: 'Citizen' });
+  const national = makeRes();
+  await reportController.getReportById({ params: { id: report._id }, user: { role: 'admin' } }, national);
+  assert.equal(national.body.report.reporterId.email, 'resident@example.com');
+  assert.equal(national.body.report.reporterId.fcmToken, undefined);
 });
 
 test('escapeRegex neutralizes ReDoS / invalid regex metacharacters', () => {
@@ -397,11 +408,11 @@ test('routing uses General intake or manual review when the requested department
   t.mock.method(Authority, 'find', () => ({ lean: async () => matches }));
 
   assert.deepEqual(await resolveAuthorityForLocation(0.5, 0.5, 'pothole'), {
-    authority: general, department: 'Roads', reason: 'general_fallback',
+    authority: general, department: 'Roads', reason: 'general_fallback', wardId: 'general',
   });
   matches = [water];
   assert.deepEqual(await resolveAuthorityForLocation(0.5, 0.5, 'pothole'), {
-    authority: null, department: 'Roads', reason: 'no_department',
+    authority: null, department: 'Roads', reason: 'no_department', wardId: 'water',
   });
   matches = [];
   assert.deepEqual(await resolveAuthorityForLocation(0.5, 0.5, 'pothole'), {
@@ -412,9 +423,9 @@ test('routing uses General intake or manual review when the requested department
 test('duplicate lookup stays in the selected queue, including the unassigned queue', async () => {
   const reportModel = { findOne: async (query) => query };
   for (const authorityId of ['ward-a-roads', null]) {
-    const query = await findDuplicateReport(reportModel, 73.8, 18.5, 'pothole', 50, authorityId);
+    const query = await findDuplicateReport(reportModel, 73.8, 18.5, 'pothole', undefined, authorityId);
     assert.equal(query.authorityId, authorityId);
-    assert.equal(query.location.$near.$maxDistance, 50);
+    assert.equal(query.location.$near.$maxDistance, 15);
   }
 });
 
@@ -423,23 +434,35 @@ test('queue notifications reach every active officer and escalate an unstaffed q
   process.env.NODE_ENV = 'production';
   t.after(() => { process.env.NODE_ENV = previousEnv; });
   const authority = { _id: 'roads', name: 'Ward A Roads' };
-  const report = { _id: 'ticket', category: 'pothole', description: 'Hole in the road' };
+  const report = { _id: 'ticket', category: 'pothole', description: 'PRIVATE', address: 'PRIVATE', location: { coordinates: [70, 19] } };
   const officers = Array.from({ length: 30 }, (_, index) => ({ _id: `officer-${index}` }));
   let staffed = true;
   const emitted = [];
   const io = { to: (room) => ({ emit: (event) => emitted.push([room, event]) }) };
+  let previousCorporators = [];
   t.mock.method(User, 'find', (query) => {
+    if (query.role === 'citizen') {
+      assert.equal(query.representativeWardId, authority._id);
+      assert.deepEqual(query.$or, [{ isEmailVerified: true }, { isPhoneVerified: true }]);
+      return { select: () => ({ lean: async () => [{ _id: 'ward-contact' }] }) };
+    }
     assert.equal(query.role, 'admin');
     assert.deepEqual(query.isSuspended, { $ne: true });
     if (query.authorityId !== null) assert.equal(query.authorityId, authority._id);
     const recipients = query.authorityId === null ? [{ _id: 'citywide' }] : staffed ? officers : [];
     return { select: () => ({ lean: async () => recipients }) };
   });
+  t.mock.method(Notification, 'distinct', async () => previousCorporators);
   const insert = t.mock.method(Notification, 'insertMany', async (rows) => rows);
 
   await notifyOfficersNewReport({ io, report, authority });
-  assert.deepEqual(insert.mock.calls[0].arguments[0].map((row) => row.userId), officers.map((officer) => officer._id));
-  assert.equal(emitted.length, officers.length);
+  const notices = insert.mock.calls[0].arguments[0];
+  assert.deepEqual(notices.map((row) => row.userId), [...officers.map((officer) => officer._id), 'ward-contact']);
+  assert.equal(notices.at(-1).type, 'corporator_report');
+  assert.equal(notices.at(-1).link, '');
+  assert(!JSON.stringify(notices).includes('PRIVATE'));
+  assert.equal(emitted.length, officers.length + 1);
+  previousCorporators = ['ward-contact'];
   staffed = false;
   await notifyOfficersNewReport({ io, report, authority });
   assert.equal(insert.mock.calls[1].arguments[0][0].title, 'Unstaffed queue: Ward A Roads');
@@ -488,6 +511,76 @@ test('createReport requires verified email or phone before accepting submissions
   assert.equal(res.statusCode, 403);
 });
 
+test('on-site capture requires a fresh GPS fix and binds the stored location to the evidence type and owner', async (t) => {
+  const owner = { _id: '000000000000000000000003', isEmailVerified: true };
+  const captureId = '000000000000000000000004';
+  const create = t.mock.method(ReportCapture, 'create', async (capture) => ({ id: captureId, ...capture }));
+  const location = { lat: 19, lng: 73, accuracy: 8, timestamp: Date.now(), modality: 'voice' };
+  for (const changes of [{ timestamp: Date.now() - 61000 }, { accuracy: 101 }, { lat: 91 }]) {
+    const res = makeRes();
+    await reportController.startCapture({ user: owner, body: { ...location, ...changes } }, res);
+    assert.equal(res.statusCode, 400);
+  }
+  assert.equal(create.mock.calls.length, 0);
+  const session = makeRes();
+  await reportController.startCapture({ user: owner, body: location }, session);
+  assert.equal(session.statusCode, 201);
+  assert.equal(session.body.captureId, captureId);
+  const [saved] = create.mock.calls[0].arguments;
+  assert.deepEqual(saved.coordinates, [73, 19]);
+  assert.equal(saved.userId, owner._id);
+  assert.equal(saved.modality, 'voice');
+
+  const consume = t.mock.method(ReportCapture, 'findOneAndDelete', async () => null);
+  const file = { mimetype: 'audio/webm', buffer: Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0, 0, 0, 0, 0, 0, 0, 0]) };
+  const res = makeRes();
+  await reportController.createReport({
+    user: owner, files: { voice: [file] }, body: { captureId, category: 'water', description: 'Leaking pipe', lat: 1, lng: 1 },
+  }, res);
+  assert.equal(res.statusCode, 409);
+  const [predicate] = consume.mock.calls[0].arguments;
+  assert.equal(predicate.userId, owner._id);
+  assert.equal(predicate._id, captureId);
+  assert.equal(predicate.modality, 'voice');
+  assert(predicate.expiresAt.$gt instanceof Date);
+});
+
+test('private recording storage identifiers are omitted from report detail', () => {
+  const report = {
+    reporterId: 'account-a', voice: { publicId: 'storage/one', format: 'webm' },
+    corroborations: [{ _id: 'extra', userId: 'account-b', voice: { publicId: 'storage/two', format: 'ogg' } }],
+  };
+  const result = reportController.sanitizeReportForPublic(report, 'account-b');
+  assert.equal(result.hasVoice, true);
+  assert.equal(result.isOwnReport, false);
+  assert.equal(result.corroborations[0].canPlayVoice, true);
+  assert.equal(result.corroborations[0].hasVoice, true);
+  assert.equal(reportController.sanitizeReportForPublic(report, 'account-a').corroborations[0].canPlayVoice, false);
+  assert.doesNotMatch(JSON.stringify(result), /storage\/|account-[ab]/);
+});
+
+test('voice uploads use authenticated storage in a mobile-compatible audio format', async (t) => {
+  const keys = ['CLOUDINARY_CLOUD_NAME', 'CLOUDINARY_API_KEY', 'CLOUDINARY_API_SECRET'];
+  const original = keys.map((key) => process.env[key]);
+  for (const key of keys) process.env[key] = 'test-value';
+  t.after(() => keys.forEach((key, index) => {
+    if (original[index] === undefined) delete process.env[key];
+    else process.env[key] = original[index];
+  }));
+  let duration = 6;
+  const uploadStream = t.mock.method(cloudinary.uploader, 'upload_stream', (_, callback) => ({
+    end: () => callback(null, { format: 'm4a', public_id: 'example-private', duration, audio: { codec: 'aac' } }),
+  }));
+  const deleted = t.mock.method(cloudinary.uploader, 'destroy', async () => {});
+  assert.deepEqual(await uploadPrivateVoice(Buffer.alloc(12)), { format: 'm4a', publicId: 'example-private' });
+  assert.equal(uploadStream.mock.calls[0].arguments[0].format, 'm4a');
+  assert.equal(uploadStream.mock.calls[0].arguments[0].type, 'authenticated');
+  assert.equal(uploadStream.mock.calls[0].arguments[0].resource_type, 'video');
+  duration = 50;
+  await assert.rejects(uploadPrivateVoice(Buffer.alloc(12)), /45 seconds/);
+  assert.deepEqual(deleted.mock.calls[0].arguments, ['example-private', { resource_type: 'video', type: 'authenticated' }]);
+});
+
 test('upvoteReport prevents self-voting on own report', async () => {
   const origFindById = Report.findById;
   Report.findById = () => ({
@@ -517,7 +610,7 @@ test('personal rewards count saved votes and extra photos separately from new re
   const res = makeRes();
   await userController.getMyStats({ user: { _id: userId } }, res);
   assert.deepEqual(votes.mock.calls[0].arguments[0], { upvotes: userId });
-  assert.deepEqual(photos.mock.calls[0].arguments[0][2], { $match: { 'corroborations.userId': userId } });
+  assert.deepEqual(photos.mock.calls[0].arguments[0][2], { $match: { 'corroborations.userId': userId, 'corroborations.photoUrl': { $gt: '' } } });
   assert.deepEqual(res.body.stats, {
     reportCount: 1, resolvedCount: 0, totalUpvotes: 2, maxUpvotes: 2, votesGiven: 3, photosAdded: 2,
   });

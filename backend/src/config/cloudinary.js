@@ -55,9 +55,45 @@ const deleteFromCloudinaryByUrl = async (url) => {
   }
 };
 
+const voiceOptions = { type: 'authenticated', resource_type: 'video' };
+const deletePrivateVoice = async (voice) => {
+  if (!voice?.publicId || !isCloudinaryConfigured()) return;
+  await cloudinary.uploader.destroy(voice.publicId, voiceOptions).catch((err) => {
+    console.warn('Voice evidence cleanup failed:', err.message);
+  });
+};
+
+const uploadPrivateVoice = async (buffer) => {
+  if (!isCloudinaryConfigured()) {
+    throw Object.assign(new Error('Media storage service is not configured.'), { statusCode: 503 });
+  }
+  const asset = await new Promise((resolve, reject) => {
+    cloudinary.uploader.upload_stream({
+      ...voiceOptions,
+      folder: 'civic_voice',
+      format: 'm4a',
+      allowed_formats: ['webm', 'ogg', 'm4a', 'mp4'],
+    }, (error, result) => error ? reject(error) : resolve(result)).end(buffer);
+  });
+  const voice = { publicId: asset.public_id, format: asset.format };
+  if (asset.format !== 'm4a' || !Number.isFinite(asset.duration) || asset.duration <= 0 || asset.duration > 47 ||
+      asset.video?.codec || !asset.audio?.codec) {
+    await deletePrivateVoice(voice);
+    throw Object.assign(new Error('Record up to 45 seconds of audio.'), { statusCode: 400 });
+  }
+  return voice;
+};
+
+const privateVoiceUrl = (voice) => cloudinary.utils.private_download_url(voice.publicId, voice.format, {
+  ...voiceOptions, attachment: false, expires_at: Math.floor(Date.now() / 1000) + 180,
+});
+
 module.exports = {
   cloudinary,
   uploadToCloudinary,
   deleteFromCloudinaryByUrl,
   isCloudinaryConfigured,
+  uploadPrivateVoice,
+  privateVoiceUrl,
+  deletePrivateVoice,
 };

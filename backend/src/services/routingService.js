@@ -1,6 +1,7 @@
 const Authority = require('../models/Authority');
 const Jurisdiction = require('../models/Jurisdiction');
 const { CATEGORY_DEPARTMENT, departmentPriority } = require('../utils/departments');
+const { reverseCityKeys, usesPublicGeocoder } = require('./geocoderService');
 
 /**
  * Shoelace polygon area on lon/lat coordinates — used as a deterministic
@@ -37,10 +38,16 @@ const resolveAuthorityForLocation = async (lng, lat, category = null, { includeM
   const municipalities = new Set(linked.map(({ municipalityId }) => String(municipalityId)));
   if (municipalities.size > 1) return { authority: null, department, reason: 'ambiguous_area', ...diagnostics };
   if (!linked.length) {
-    const cities = await Jurisdiction.find({
+    let cities = await Jurisdiction.find({
       type: 'municipality',
       coverageBoundary: { $geoIntersects: { $geometry: point } },
     }).select('_id name').limit(2).lean();
+    if (!cities.length && !usesPublicGeocoder && await Jurisdiction.exists({ locationKey: { $exists: true } })) {
+      const locationKeys = await reverseCityKeys(lng, lat).catch(() => []);
+      if (locationKeys.length) {
+        cities = await Jurisdiction.find({ type: 'municipality', locationKey: { $in: locationKeys } }).select('_id name').limit(2).lean();
+      }
+    }
     if (cities.length > 1) return { authority: null, department, reason: 'ambiguous_area', ...diagnostics };
     if (cities.length === 1) return {
       authority: null, department, reason: 'city_queue', municipalityId: cities[0]._id, cityName: cities[0].name, ...diagnostics,
@@ -71,7 +78,8 @@ const resolveAuthorityForLocation = async (lng, lat, category = null, { includeM
     : !department ? 'location'
     : authority.department === department ? 'matched_department'
     : authority.department === 'General' ? 'general_fallback' : 'department_fallback';
-  return { authority, department, reason, ...(linked.length ? { municipalityId: linked[0].municipalityId } : {}), ...diagnostics };
+  const wardId = authority ? authority.wardId || authority._id : candidateWards.length === 1 ? candidateWards[0]._id : null;
+  return { authority, department, reason, wardId, ...(linked.length ? { municipalityId: linked[0].municipalityId } : {}), ...diagnostics };
 };
 
 exports.resolveAuthorityForLocation = resolveAuthorityForLocation;
@@ -80,9 +88,9 @@ exports.findAuthorityForLocation = async (lng, lat, category) =>
 
 /**
  * Check for an existing active duplicate report of the same category within `radiusMeters`.
- * Default radius increased to 50m to account for urban GPS drift.
+ * Match the active report in the same queue within 15 metres.
  */
-exports.findDuplicateReport = async (Report, lng, lat, category, radiusMeters = 50, authorityId, municipalityId = null) => {
+exports.findDuplicateReport = async (Report, lng, lat, category, radiusMeters = 15, authorityId, municipalityId = null) => {
   return Report.findOne({
     category,
     ...(authorityId !== undefined && { authorityId }),

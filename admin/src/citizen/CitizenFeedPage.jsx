@@ -42,7 +42,7 @@ export default function CitizenFeedPage() {
   const voteLock = useRef(new Set());
   const feedRequest = useRef(null);
   const refreshTimer = useRef(null);
-  const isOwn = (report) => String(report.reporterId?._id || '') === String(user?.id || user?._id);
+  const isOwn = (report) => Boolean(report.isOwnReport);
 
   useEffect(() => {
     const timer = setTimeout(() => setSettledSearch(search.trim()), 300);

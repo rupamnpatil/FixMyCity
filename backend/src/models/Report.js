@@ -1,5 +1,10 @@
 const mongoose = require('mongoose');
 
+const voiceSchema = new mongoose.Schema({
+  publicId: { type: String, required: true },
+  format: { type: String, required: true },
+}, { _id: false });
+
 const reportSchema = new mongoose.Schema(
   {
     reporterId: {
@@ -25,7 +30,8 @@ const reportSchema = new mongoose.Schema(
       ],
     },
     description: { type: String, required: true, maxlength: 500 },
-    photoUrl: { type: String, required: true },
+    photoUrl: { type: String, default: '' },
+    voice: { type: voiceSchema, default: undefined },
     resolvedPhotoUrl: { type: String, default: '' },
     resolvedAt: { type: Date, default: null },
     location: {
@@ -62,11 +68,13 @@ const reportSchema = new mongoose.Schema(
     upvoteCount: { type: Number, default: 0, min: 0 },
     pointsAwardedOnCreate: { type: Boolean, default: false },
     resolvedPointsAwarded: { type: Boolean, default: false },
+    staffRecognitionAwarded: { type: Boolean, default: false },
     corroborations: [
       {
         userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
         description: { type: String, maxlength: 500 },
         photoUrl: { type: String, default: '' },
+        voice: { type: voiceSchema, default: undefined },
         createdAt: { type: Date, default: Date.now },
       },
     ],

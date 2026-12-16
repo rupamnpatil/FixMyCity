@@ -242,6 +242,10 @@ export default function CitizenProfilePage() {
           </button>
         </div>
         <p className="text-[11px] text-slate-500">{t('profile.deleteDesc')}</p>
+        <nav aria-label={t('landing.help')} className="flex flex-wrap gap-4 border-t border-slate-200 pt-3 text-sm font-semibold text-teal-800">
+          <Link to="/support" className="underline">{t('help.title')}</Link>
+          <Link to="/privacy" className="underline">{t('help.privacy')}</Link>
+        </nav>
       </div>
 
       {deleteOpen && (

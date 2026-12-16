@@ -39,6 +39,7 @@ export default function UsersPage() {
   const [officerPassword, setOfficerPassword] = useState('');
   const [officerAuthorityId, setOfficerAuthorityId] = useState(requestedTeam);
   const [creating, setCreating] = useState(false);
+  const [savingCorporator, setSavingCorporator] = useState(null);
 
   const teamOptions = authorities.filter((entry) => !entry.wardId).map((ward) => (
     <optgroup key={ward._id} label={ward.name}>
@@ -156,6 +157,19 @@ export default function UsersPage() {
       showToast(t('staff.departmentAssigned'), 'success');
     } catch (err) {
       showToast(err.response?.data?.message || 'Failed to assign ward.', 'error');
+    }
+  };
+
+  const assignCorporator = async (userId, wardId) => {
+    setSavingCorporator(userId);
+    try {
+      const { data } = await client.patch(`/users/${userId}/status`, { representativeWardId: wardId || null });
+      setUsers((previous) => previous.map((user) => user._id === userId ? { ...user, ...data.user } : user));
+      showToast('Ward corporator alerts updated.', 'success');
+    } catch (err) {
+      showToast(err.response?.data?.message || 'Could not update ward alerts.', 'error');
+    } finally {
+      setSavingCorporator(null);
     }
   };
 
@@ -364,6 +378,20 @@ export default function UsersPage() {
                               <option value="">{t('staff.citywide')}</option>
                               {teamOptions}
                             </select>
+                          )}
+                          {u.role === 'citizen' && verified && !u.isSuspended && (
+                            <label className="mt-2 block font-semibold text-slate-600">
+                              Ward corporator alerts
+                              <select
+                                value={u.representativeWardId || ''}
+                                disabled={Boolean(savingCorporator)}
+                                onChange={(e) => assignCorporator(u._id, e.target.value)}
+                                className="mt-1 block max-w-52 rounded border border-slate-200 bg-slate-50 px-2 py-1.5"
+                              >
+                                <option value="">No ward assigned</option>
+                                {authorities.filter((ward) => !ward.wardId).map((ward) => <option key={ward._id} value={ward._id}>{ward.name}</option>)}
+                              </select>
+                            </label>
                           )}
                         </td>
                         <td className="py-3 px-4">

@@ -18,6 +18,7 @@ import AnnouncementsScreen from './src/screens/AnnouncementsScreen';
 import ProfileScreen from './src/screens/ProfileScreen';
 import ReportDetailScreen from './src/screens/ReportDetailScreen';
 import EmergencyContactsScreen from './src/screens/EmergencyContactsScreen';
+import NotificationsScreen from './src/screens/NotificationsScreen';
 
 const Stack = createNativeStackNavigator();
 const Tab = createBottomTabNavigator();
@@ -96,10 +97,11 @@ function AppNavigator() {
     );
   }
 
-  if (user.role === 'admin') {
+  if (user.role === 'admin' || user.role === 'regional_admin') {
     return (
       <Stack.Navigator screenOptions={{ headerShown: false }}>
         <Stack.Screen name="AdminMobile" component={AdminMobileScreen} />
+        <Stack.Screen name="Notifications" component={NotificationsScreen} options={{ headerShown: true }} />
       </Stack.Navigator>
     );
   }
@@ -118,6 +120,7 @@ function AppNavigator() {
       <Stack.Screen name="ReportForm" component={ReportFormScreen} options={{ title: 'New Report' }} />
       <Stack.Screen name="ReportDetail" component={ReportDetailScreen} options={{ title: 'Report Details' }} />
       <Stack.Screen name="MyReports" component={MyReportsScreen} options={{ title: 'My Reports' }} />
+      <Stack.Screen name="Notifications" component={NotificationsScreen} />
       <Stack.Screen name="EmergencyContacts" component={EmergencyContactsScreen} options={{ title: 'Emergency' }} />
     </Stack.Navigator>
   );

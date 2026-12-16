@@ -22,6 +22,63 @@ async function fetchGeocoder(path) {
 }
 
 const cityTypes = new Set(['city', 'town', 'municipality']);
+const localityFields = ['city', 'town', 'municipality'];
+const osmTypePrefixes = { node: 'N', way: 'W', relation: 'R' };
+const locationReferencePattern = /^[NWR]\d{1,15}$/;
+const cityParams = { format: 'jsonv2', addressdetails: '1', 'accept-language': 'en' };
+const reverseCache = new Map();
+
+const normalizeAreaName = (name) => typeof name === 'string' ? name.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase() : '';
+const normalizeDistrictName = (name) => normalizeAreaName(name).replace(/\s+district$/, '');
+const indiaDistrict = (address) => address.state_district || address.county;
+
+function cityKey(city, district, state) {
+  const parts = [normalizeAreaName(city), normalizeDistrictName(district), normalizeAreaName(state)];
+  return parts.every(Boolean) ? JSON.stringify(parts) : null;
+}
+
+function readCityLocation(row) {
+  const address = row?.address;
+  const reference = `${osmTypePrefixes[row?.osm_type]}${row?.osm_id}`;
+  if (!locationReferencePattern.test(reference) || !cityTypes.has(row.addresstype)
+    || address?.country_code !== 'in' || typeof row.display_name !== 'string') return null;
+  const city = address[row.addresstype] || row.name;
+  const district = indiaDistrict(address);
+  const state = address.state;
+  const key = cityKey(city, district, state);
+  return key ? { id: reference, label: row.display_name, city, district, state, key } : null;
+}
+
+async function searchCityLocations(query) {
+  const params = new URLSearchParams({ ...cityParams, q: query, countrycodes: 'in', limit: '15' });
+  const rows = await fetchGeocoder(`/search?${params}`);
+  if (!Array.isArray(rows)) throw new Error('Invalid city search response');
+  return [...new Map(rows.map(readCityLocation).filter(Boolean).map(({ key, ...location }) => [key, location])).values()];
+}
+
+async function getCityLocation(reference) {
+  const params = new URLSearchParams({ ...cityParams, osm_ids: reference });
+  const rows = await fetchGeocoder(`/lookup?${params}`);
+  if (!Array.isArray(rows)) throw new Error('Invalid city lookup response');
+  return rows.map(readCityLocation).find((city) => city?.id === reference) || null;
+}
+
+async function reverseCityKeys(lng, lat) {
+  // Automated report routing uses a configured provider rather than the public service.
+  if (usesPublicGeocoder) return [];
+  const point = `${lng},${lat}`;
+  const cached = reverseCache.get(point);
+  if (cached?.expires > Date.now()) return cached.keys;
+  const params = new URLSearchParams({ ...cityParams, lat, lon: lng, zoom: '18', layer: 'address' });
+  const result = await fetchGeocoder(`/reverse?${params}`);
+  const address = result?.address;
+  const keys = address?.country_code === 'in' ? [...new Set(localityFields.map((field) =>
+    cityKey(address[field], indiaDistrict(address), address.state)).filter(Boolean))] : [];
+  if (reverseCache.size >= 1000) reverseCache.delete(reverseCache.keys().next().value);
+  reverseCache.set(point, { keys, expires: Date.now() + 5 * 60_000 });
+  return keys;
+}
+
 const cityRecord = (row) => row?.osm_type === 'relation' && /^\d{1,15}$/.test(String(row.osm_id))
   && row.category === 'boundary' && row.type === 'administrative' && cityTypes.has(row.addresstype)
   && row.address?.country_code === 'in' && typeof row.display_name === 'string';
@@ -64,4 +121,5 @@ function normalizeCityGeometry(geometry) {
   return valid ? { type: geometry.type, coordinates: geometry.coordinates } : null;
 }
 
-module.exports = { fetchGeocoder, usesPublicGeocoder, searchCityBoundaries, getCityBoundary, referencePattern, normalizeCityGeometry };
+module.exports = { fetchGeocoder, usesPublicGeocoder, searchCityBoundaries, getCityBoundary, referencePattern, normalizeCityGeometry,
+  searchCityLocations, getCityLocation, reverseCityKeys, locationReferencePattern, normalizeAreaName, normalizeDistrictName };

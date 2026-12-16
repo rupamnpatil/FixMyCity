@@ -1,13 +1,15 @@
 import React, { useState, useCallback } from 'react';
 import {
   View, Text, FlatList, TouchableOpacity, StyleSheet,
-  Image, ActivityIndicator, Alert, RefreshControl, StatusBar,
+  Image, ActivityIndicator, Alert, RefreshControl, StatusBar, Modal, TextInput,
 } from 'react-native';
+import * as ImagePicker from 'expo-image-picker';
 import { useFocusEffect } from '@react-navigation/native';
 import { useAuth } from '../context/AuthContext';
 import client from '../api/client';
 import useSocket from '../hooks/useSocket';
 import { CATEGORY_EMOJI } from '../utils/categories';
+import VoiceEvidence from '../components/VoiceEvidence';
 import {
   COLORS, SPACING, RADIUS, SHADOWS,
   STATUS_COLORS, STATUS_BG, STATUS_LABELS,
@@ -15,12 +17,16 @@ import {
 
 const STATUSES = ['submitted', 'assigned', 'in_progress', 'resolved', 'rejected'];
 
-export default function AdminMobileScreen() {
+export default function AdminMobileScreen({ navigation }) {
   const { user, logout } = useAuth();
   const [reports, setReports] = useState([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [filter, setFilter] = useState('');
+  const [update, setUpdate] = useState(null);
+  const [note, setNote] = useState('');
+  const [proof, setProof] = useState(null);
+  const [saving, setSaving] = useState(false);
 
   const fetchReports = async () => {
     try {
@@ -35,36 +41,44 @@ export default function AdminMobileScreen() {
   useSocket({
     onReportNew: (r) =>
       setReports((prev) => (prev.some((x) => x._id === r._id) ? prev : [r, ...prev])),
-    onReportUpdated: (u) =>
-      setReports((prev) => prev.map((r) => (r._id === u._id ? u : r))),
+    onReportUpdated: fetchReports,
     onReportDeleted: ({ id }) =>
       setReports((prev) => prev.filter((r) => r._id !== id)),
   });
 
-  const updateStatus = (report, newStatus) => {
-    Alert.alert(
-      'Update Status',
-      `Mark this report as "${STATUS_LABELS[newStatus]}"?`,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Confirm',
-          onPress: async () => {
-            try {
-              const res = await client.patch(`/reports/${report._id}/status`, {
-                status: newStatus,
-                note: `Updated by ${user.name}`,
-              });
-              setReports((prev) =>
-                prev.map((r) => (r._id === res.data.report._id ? res.data.report : r))
-              );
-            } catch (err) {
-              Alert.alert('Error', err.response?.data?.message || 'Failed');
-            }
-          },
-        },
-      ]
-    );
+  const updateStatus = (report, status) => {
+    setNote('');
+    setProof(null);
+    setUpdate({ id: report._id, status });
+  };
+
+  const takeProof = async () => {
+    try {
+      const permission = await ImagePicker.requestCameraPermissionsAsync();
+      if (!permission.granted) return Alert.alert('Camera access required');
+      const result = await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 0.65 });
+      if (!result.canceled) setProof(result.assets[0]);
+    } catch {
+      Alert.alert('Could not open the camera');
+    }
+  };
+
+  const saveUpdate = async () => {
+    if (note.trim().length < 5 || (update.status === 'resolved' && !proof)) return;
+    setSaving(true);
+    try {
+      const body = new FormData();
+      body.append('status', update.status);
+      body.append('note', note.trim());
+      if (proof) body.append('photo', proof.file || { uri: proof.uri, name: proof.fileName || 'repair.jpg', type: proof.mimeType || 'image/jpeg' });
+      const { data } = await client.patch(`/reports/${update.id}/status`, body);
+      setReports((previous) => previous.map((item) => item._id === update.id ? data.report : item));
+      setUpdate(null);
+    } catch (err) {
+      Alert.alert('Could not update report', err.response?.data?.message || 'Try again.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   const deleteReport = (report) => {
@@ -108,6 +122,9 @@ export default function AdminMobileScreen() {
             <Text style={styles.kicker}>Administrator</Text>
             <Text style={styles.title}>{user.name}</Text>
           </View>
+          <TouchableOpacity onPress={() => navigation.navigate('Notifications')} style={styles.logoutBtn}>
+            <Text style={styles.logoutText}>Notifications</Text>
+          </TouchableOpacity>
           <TouchableOpacity onPress={logout} style={styles.logoutBtn}>
             <Text style={styles.logoutText}>Sign Out</Text>
           </TouchableOpacity>
@@ -178,8 +195,15 @@ export default function AdminMobileScreen() {
               <Text style={styles.meta}>
                 {item.address || `${item.location.coordinates[1].toFixed(4)}°, ${item.location.coordinates[0].toFixed(4)}°`}
                 {' · '}{new Date(item.createdAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}
-                {item.upvotes?.length > 0 && ` · ▲ ${item.upvotes.length}`}
+                {item.upvoteCount > 0 && ` · ▲ ${item.upvoteCount}`}
               </Text>
+              {item.hasVoice && <VoiceEvidence id={item._id} />}
+              {item.corroborations?.filter((entry) => entry.hasVoice).map((entry) => (
+                <VoiceEvidence key={entry._id} id={item._id} evidenceId={entry._id} />
+              ))}
+              {Number.isFinite(item.resolutionMinutes) && <Text style={styles.meta}>
+                Resolved in {Math.floor(item.resolutionMinutes / 60)}h {item.resolutionMinutes % 60}m
+              </Text>}
 
               <View style={styles.actions}>
                 {STATUSES.filter((s) => s !== item.status).map((s) => (
@@ -204,6 +228,24 @@ export default function AdminMobileScreen() {
           </View>
         )}
       />
+      <Modal visible={Boolean(update)} animationType="slide" onRequestClose={() => { if (!saving) setUpdate(null); }}>
+        {update && <View style={[styles.root, { padding: SPACING.lg, gap: 14, justifyContent: 'center' }]}>
+          <Text style={styles.title}>Mark {STATUS_LABELS[update.status]}</Text>
+          <TextInput accessibilityLabel="Officer note" placeholder="Officer note" multiline
+            value={note} onChangeText={setNote} maxLength={500} editable={!saving}
+            style={{ borderWidth: 1, borderColor: COLORS.border, padding: 12, color: COLORS.text }} />
+          {update.status === 'resolved' && <TouchableOpacity accessibilityRole="button" onPress={takeProof} disabled={saving} style={{ minHeight: 44 }}>
+            <Text style={{ color: COLORS.primary, fontWeight: '700' }}>{proof ? 'Retake repair photo' : 'Take repair photo'}</Text>
+          </TouchableOpacity>}
+          {proof && <Image source={{ uri: proof.uri }} style={styles.cardImg} />}
+          <TouchableOpacity accessibilityRole="button" onPress={saveUpdate} disabled={saving || note.trim().length < 5 || (update.status === 'resolved' && !proof)} style={styles.logoutBtn}>
+            <Text style={styles.logoutText}>{saving ? 'Saving…' : 'Save update'}</Text>
+          </TouchableOpacity>
+          <TouchableOpacity accessibilityRole="button" onPress={() => setUpdate(null)} disabled={saving} style={styles.logoutBtn}>
+            <Text style={styles.logoutText}>Cancel</Text>
+          </TouchableOpacity>
+        </View>}
+      </Modal>
     </View>
   );
 }

@@ -96,7 +96,7 @@ const notifyReportStatusUpdated = async ({ io, report, note = '' }) => {
 /**
  * Notify the department officers, or Super Admins when the queue is unstaffed or unassigned.
  */
-const notifyOfficersNewReport = async ({ io, report, authority = null }) => {
+const notifyOfficersNewReport = async ({ io, report, authority = null, wardId = authority?.wardId || authority?._id }) => {
   if (!report || process.env.NODE_ENV === 'test') return;
   try {
     const activeAdmins = { role: 'admin', isSuspended: { $ne: true } };
@@ -109,23 +109,38 @@ const notifyOfficersNewReport = async ({ io, report, authority = null }) => {
     if (!officers.length) {
       officers = await User.find({ ...activeAdmins, authorityId: null, jurisdictionId: null }).select('_id').lean();
     }
-    if (officers.length === 0) return;
-
     const issueLabel = String(report.category || 'civic').replace(/_/g, ' ');
+    const [longitude, latitude] = report.location.coordinates;
+    const location = `${latitude.toFixed(5)}, ${longitude.toFixed(5)}`;
     const title = unstaffed ? `Unstaffed queue: ${authority.name}`
       : authority?.name ? `New ${issueLabel} in ${authority.name}` : `New unassigned ${issueLabel} report`;
-    const message = `${unstaffed ? 'No active officers are assigned to this queue. ' : ''}${String(report.description || '').slice(0, 140)}${
-      report.address ? ` (${report.address})` : ''
-    }`;
+    const message = `${unstaffed ? 'No active officers are assigned to this queue. ' : ''}${issueLabel} reported near ${location}.`;
+    const contacts = wardId ? await User.find({
+      role: 'citizen', isSuspended: { $ne: true }, representativeWardId: wardId,
+      $or: [{ isEmailVerified: true }, { isPhoneVerified: true }],
+    }).select('_id').lean() : [];
+    const previous = contacts.length ? await Notification.distinct('userId', {
+      userId: { $in: contacts.map(({ _id }) => _id) }, type: 'corporator_report', reportId: report._id,
+    }) : [];
+    const alreadyNotified = new Set(previous.map(String));
 
-    const notifications = await Notification.insertMany(officers.map((officer) => ({
+    const recipients = officers.map((officer) => ({
       userId: officer._id,
       type: 'ward_new_report',
       title: title.slice(0, 140),
       message: message.slice(0, 400),
       reportId: report._id,
       link: `/admin?ticket=${report._id}`,
-    })));
+    }));
+    for (const contact of contacts) {
+      if (alreadyNotified.has(String(contact._id))) continue;
+      recipients.push({
+        userId: contact._id, type: 'corporator_report', title: `New ward report: ${issueLabel}`,
+        message: `${issueLabel} reported near ${location}.`, reportId: report._id, link: '',
+      });
+    }
+    if (!recipients.length) return;
+    const notifications = await Notification.insertMany(recipients);
     for (const notification of notifications) {
       io?.to(`user:${notification.userId}`).emit('notification:new', notification);
     }

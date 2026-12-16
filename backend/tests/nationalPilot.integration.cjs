@@ -13,6 +13,7 @@ test('two-district pilot goes from delegated setup through citizen verification 
 
   process.env.NODE_ENV = 'production';
   process.env.JWT_SECRET = randomBytes(32).toString('hex');
+  process.env.GEOCODER_BASE_URL = 'https://geocoder.example.invalid';
   delete process.env.TURNSTILE_SECRET_KEY;
 
   const email = require('../src/services/emailService');
@@ -26,6 +27,8 @@ test('two-district pilot goes from delegated setup through citizen verification 
   t.mock.method(email, 'sendStatusUpdateEmail', async () => ({ success: true }));
   let uploads = 0;
   t.mock.method(media, 'uploadToCloudinary', async () => ({ secure_url: `https://example.invalid/photo-${++uploads}.webp` }));
+  t.mock.method(media, 'uploadPrivateVoice', async () => ({ publicId: 'test/voice', format: 'webm' }));
+  t.mock.method(media, 'privateVoiceUrl', () => 'https://example.invalid/signed-voice');
 
   const app = require('../src/app');
   const User = require('../src/models/User');
@@ -35,6 +38,7 @@ test('two-district pilot goes from delegated setup through citizen verification 
   const Notification = require('../src/models/Notification');
   const Announcement = require('../src/models/Announcement');
   const { processAnnouncementEmails } = require('../src/services/announcementEmailService');
+  const { prepareMunicipalCatalog, publishMunicipalCatalog } = require('../src/services/municipalCatalog');
   const database = `fixmycity_pilot_${randomBytes(8).toString('hex')}`;
   const db = await mongoose.connect(`mongodb://127.0.0.1:${port}/${database}`, { directConnection: true, serverSelectionTimeoutMS: 5000 });
   t.after(async () => {
@@ -83,7 +87,7 @@ test('two-district pilot goes from delegated setup through citizen verification 
   }
 
   async function configureDistrict(suffix, west) {
-    const state = await createArea(nationalToken, 'state', `State ${suffix}`);
+    const state = await createArea(nationalToken, 'state', suffix === 'A' ? 'Maharashtra' : 'Gujarat');
     const stateAdmin = await appoint(nationalToken, 'state', suffix, { jurisdictionId: state._id });
     const district = await createArea(stateAdmin.token, 'district', `District ${suffix}`, state._id);
     const districtAdmin = await appoint(stateAdmin.token, 'district', suffix, { jurisdictionId: district._id });
@@ -150,10 +154,23 @@ test('two-district pilot goes from delegated setup through citizen verification 
     form.append('photo', new Blob([photo], { type: 'image/webp' }), 'evidence.webp');
     return form;
   }
+  const captureAt = async (lat, lng, modality = 'photo', token = citizen) => (await request('/api/reports/capture', {
+    token, status: 201, body: { lat, lng, modality, timestamp: Date.now(), accuracy: 8 },
+  })).captureId;
+  async function reportPhoto({ lat, lng, ...fields }) {
+    return photoForm({ ...fields, captureId: await captureAt(lat, lng) }, before);
+  }
 
-  const report = (await request('/api/reports', { token: citizen, status: 201, body: photoForm({
+  const report = (await request('/api/reports', { token: citizen, status: 201, body: await reportPhoto({
     category: 'water', description: 'Water leaking beside the public footpath', lat: 19.05, lng: 73.05,
-  }, before) })).report;
+  }) })).report;
+  await request('/api/reports', { token: citizen, status: 400, body: photoForm({
+    category: 'water', description: 'Missing on-site capture', lat: 19.05, lng: 73.05,
+  }, before) });
+  assert.deepEqual(report.reporterId, { name: 'Citizen' });
+  assert.equal(report.isOwnReport, true);
+  assert.deepEqual((await request(`/api/reports/${report._id}`, { token: areaA.officer.token })).report.reporterId, { name: 'Citizen' });
+  assert.equal((await request(`/api/reports/${report._id}`, { token: nationalToken })).report.reporterId.email, resident.email);
   assert.equal(report.authorityId._id, areaA.water._id);
   assert.equal(report.status, 'assigned');
   const repairEvidence = (token, query = '') => request(`/api/reports/repair-evidence${query}`, { token });
@@ -193,10 +210,34 @@ test('two-district pilot goes from delegated setup through citizen verification 
     coordinates: [[[[72.99, 18.99], [73.2, 18.99], [73.2, 19.2], [72.99, 19.2], [72.99, 18.99]]]],
   };
   const actualFetch = globalThis.fetch;
+  const mappedTown = (suffix, id, locality = `Local body ${suffix}`) => ({
+    osm_type: 'node', osm_id: id, category: 'place', type: 'town', addresstype: 'town',
+    address: { town: locality, county: 'Subdistrict', state_district: 'District B', state: 'Gujarat', country_code: 'in' },
+    display_name: `${locality}, District B, Gujarat, India`,
+  });
+  const townC = mappedTown('C', 9100);
+  const townB = mappedTown('B', 9101);
+  let reverseRequests = 0;
   t.mock.method(globalThis, 'fetch', async (input, options) => {
     const url = new URL(input);
     if (url.origin === base) return actualFetch(input, options);
+    assert.equal(url.origin, process.env.GEOCODER_BASE_URL);
+    if (url.pathname === '/reverse') {
+      reverseRequests++;
+      assert.equal(url.searchParams.get('accept-language'), 'en');
+      const lng = url.searchParams.get('lon');
+      if (lng === '74.3') return { ok: false, status: 503 };
+      const address = lng === '74.31' ? { ...townC.address, state_district: 'District A' }
+        : lng === '74.32' ? { ...townC.address, city: 'Local body B' }
+        : { ...townC.address, state_district: 'DISTRICT B District', state: 'GUJARAT' };
+      return { ok: true, json: async () => ({ address }) };
+    }
     assert.ok(['/search', '/lookup'].includes(url.pathname));
+    if (url.pathname === '/search' && !url.searchParams.has('featureType')) {
+      return { ok: true, json: async () => [townC, townB, { ...townC, osm_id: 9102, addresstype: 'village' }] };
+    }
+    const reference = url.searchParams.get('osm_ids');
+    if (reference?.startsWith('N')) return { ok: true, json: async () => [townC, townB] };
     if (url.pathname === '/lookup') assert.equal(url.searchParams.get('osm_ids'), 'R9042');
     return { ok: true, json: async () => [{
       osm_type: 'relation', osm_id: 9042, category: 'boundary', type: 'administrative', addresstype: 'city',
@@ -218,9 +259,9 @@ test('two-district pilot goes from delegated setup through citizen verification 
   const imported = await request(coverageRoute(areaA), { token: nationalToken, method: 'PATCH', body: { geometry: cityBoundary } });
   assert.match(imported.area.coverageRef, /^file:[0-9a-f]{64}$/);
 
-  const direct = (await request('/api/reports', { token: citizen, status: 201, body: photoForm({
+  const direct = (await request('/api/reports', { token: citizen, status: 201, body: await reportPhoto({
     category: 'water', description: 'Test water report outside ward but inside city coverage', lat: 19.15, lng: 73.15,
-  }, before) })).report;
+  }) })).report;
   assert.equal(direct.authorityId, null);
   assert.equal(direct.status, 'submitted');
   for (const staff of [areaA.localAdmin, areaA.districtAdmin, areaA.stateAdmin]) {
@@ -252,17 +293,159 @@ test('two-district pilot goes from delegated setup through citizen verification 
   assert.equal(seen.length, 25);
   assert.deepEqual(new Set(seen), new Set([report._id, ...additionalReports.map(({ _id }) => String(_id))]));
 
-  const pending = (await request('/api/reports', { token: citizen, status: 201, body: photoForm({
+  const pending = (await request('/api/reports', { token: citizen, status: 201, body: await reportPhoto({
     category: 'tree', description: 'Tree blocking access to the path', lat: 19.07, lng: 73.04,
-  }, before) })).report;
+  }) })).report;
   assert.equal(pending.status, 'submitted');
   assert.equal(pending.authorityId, null);
   assert.deepEqual(new Set((await request('/api/reports?attention=true', { token: areaA.localAdmin.token })).reports.map(({ _id }) => _id)), new Set([pending._id, direct._id]));
   assert.deepEqual((await request('/api/reports?attention=true', { token: areaB.districtAdmin.token })).reports, []);
+
+  const city = await createArea(areaB.districtAdmin.token, 'municipality', 'Local body C', areaB.district._id);
+  const cityAdmin = await appoint(areaB.districtAdmin.token, 'local', 'C', { jurisdictionId: city._id });
+  assert.deepEqual((await request('/api/authorities', { token: cityAdmin.token })).authorities, []);
+  const chooseLocation = (id, reference, status = 200, token = nationalToken) => request(`/api/jurisdictions/${id}/city-location`, {
+    token, method: 'PATCH', status, body: { reference },
+  });
+  await request('/api/jurisdictions/city-locations?q=Local', { token: cityAdmin.token, status: 403 });
+  assert.deepEqual((await request('/api/jurisdictions/city-locations?q=Local', { token: nationalToken })).results.map(({ id }) => id), ['N9100', 'N9101']);
+  await chooseLocation(city._id, 'N9100', 403, cityAdmin.token);
+  await chooseLocation(areaA.municipality._id, 'N9100', 422);
+  await chooseLocation(city._id, 'N9900', 404);
+  assert.equal((await chooseLocation(city._id, 'N9100')).area.locationLabel, townC.display_name);
+  await chooseLocation(areaB.municipality._id, 'N9100', 409);
+  await chooseLocation(areaB.municipality._id, 'N9101');
+
+  const submitCityReport = async (lng) => (await request('/api/reports', { token: citizen, status: 201, body: await reportPhoto({
+    category: 'vandalism', description: 'Damage to public property', address: 'Manually typed address', lat: 19.35, lng,
+  }) })).report;
+  const cityReport = await submitCityReport(74.25);
+  assert.equal((await Report.findById(cityReport._id).lean()).municipalityId.toString(), city._id);
+  assert.equal(cityReport.authorityId, null);
+  assert.equal(cityReport.status, 'submitted');
+  const lookup = '/api/authorities/locate?lat=19.35&lng=74.25&category=vandalism';
+  assert.equal((await request(lookup, { token: cityAdmin.token })).routing.cityName, city.name);
+  assert.equal(reverseRequests, 1, 'An exact repeat reuses the city lookup');
+  for (const staff of [cityAdmin, areaB.districtAdmin, areaB.stateAdmin]) {
+    assert.equal((await request(`/api/reports/${cityReport._id}`, { token: staff.token })).report._id, cityReport._id);
+    assert.equal((await request('/api/reports', { token: staff.token })).reports.find(({ _id }) => _id === cityReport._id).municipalityId.name, city.name);
+  }
+  for (const staff of [areaB.localAdmin, areaA.districtAdmin, areaA.stateAdmin]) {
+    await request(`/api/reports/${cityReport._id}`, { token: staff.token, status: 403 });
+    assert.ok((await request('/api/reports', { token: staff.token })).reports.every(({ _id }) => _id !== cityReport._id));
+  }
+  await request(`/api/reports/${cityReport._id}/manage`, { token: cityAdmin.token, method: 'PATCH', status: 403, body: { municipalityId: areaB.municipality._id } });
+  await request(`/api/reports/${cityReport._id}/status`, { token: cityAdmin.token, method: 'PATCH', body: { status: 'in_progress', note: 'The city team is working on the report.' } });
+  await request(`/api/reports/${cityReport._id}/status`, { token: cityAdmin.token, method: 'PATCH', body: photoForm({ status: 'resolved', note: 'The city team completed the repair.' }, after) });
+  assert.equal((await request('/api/reports/my', { token: citizen })).reports.find(({ _id }) => _id === cityReport._id).status, 'resolved');
+
+  const review = [];
+  for (const lng of [74.3, 74.31, 74.32]) {
+    const unresolvedLocation = await submitCityReport(lng);
+    assert.equal((await Report.findById(unresolvedLocation._id).lean()).municipalityId, null);
+    review.push(unresolvedLocation._id);
+  }
+  const nationalReview = await request('/api/reports?attention=true', { token: nationalToken });
+  assert.ok(review.every((id) => nationalReview.reports.some(({ _id }) => _id === id)));
+  await request(`/api/reports/${review[0]}`, { token: cityAdmin.token, status: 403 });
+  const moved = await request(`/api/reports/${review[0]}/manage`, { token: nationalToken, method: 'PATCH', body: { municipalityId: city._id } });
+  assert.equal(moved.report.municipalityId.name, city.name);
+  assert.equal((await request(`/api/reports/${review[0]}`, { token: cityAdmin.token })).report._id, review[0]);
+
+  const catalogRoute = `/api/jurisdictions/${city._id}/catalog-boundaries`;
+  await request(catalogRoute, { token: nationalToken, status: 409 });
+  const catalogGeometry = { type: 'Polygon', coordinates: [[[74.49, 19.34], [74.51, 19.34], [74.51, 19.36], [74.49, 19.36], [74.49, 19.34]]] };
+  const boundaryEntry = (code, district, stateCode, geometry = catalogGeometry) => ({ type: 'Feature',
+    properties: { ulbcode: code, ulbnm: 'Local body C', distnm: district, stcode: stateCode }, geometry });
+  const catalogInput = { type: 'FeatureCollection', features: [
+    boundaryEntry('1001', 'District B', '24'), boundaryEntry('1002', 'District A', '27', cityBoundary),
+    boundaryEntry('1003', '', '24'), boundaryEntry('1004', 'District B', '24'), boundaryEntry('1004', 'District B', '24'),
+  ] };
+  const prepared = prepareMunicipalCatalog(Buffer.from(JSON.stringify(catalogInput)));
+  assert.equal(prepared.records.length, 2);
+  assert.equal(prepared.skipped, 3);
+  await publishMunicipalCatalog(prepared);
+  await publishMunicipalCatalog(prepared);
+  assert.equal((await Jurisdiction.findById(city._id).lean()).coverageRef, undefined);
+  const reverseBeforeCatalogCoverage = reverseRequests;
+  for (const staff of [{ token: nationalToken }, areaB.stateAdmin, areaB.districtAdmin]) {
+    const { results } = await request(`${catalogRoute}?q=body`, { token: staff.token });
+    assert.deepEqual(results, [{ id: '1001', label: 'Local body C, District B, Gujarat' }]);
+  }
+  await request(catalogRoute, { token: cityAdmin.token, status: 403 });
+  await request(catalogRoute, { token: areaA.stateAdmin.token, status: 404 });
+  await request(catalogRoute, { token: areaA.districtAdmin.token, status: 404 });
+  await request(`${catalogRoute}/1002`, { token: nationalToken, status: 404 });
+  const { boundary: preview } = await request(`${catalogRoute}/1001`, { token: areaB.districtAdmin.token });
+  assert.deepEqual(preview.geometry, catalogGeometry);
+  const confirmBoundary = (token, status, overrides = {}, code = '1001') => request(`${catalogRoute}/${code}`, {
+    token, status, method: 'PATCH', body: { release: preview.release, reviewed: true, currentCoverageRef: null, ...overrides },
+  });
+  await confirmBoundary(cityAdmin.token, 403);
+  await confirmBoundary(areaA.stateAdmin.token, 404);
+  await confirmBoundary(areaB.districtAdmin.token, 404, {}, '1002');
+  await confirmBoundary(areaB.districtAdmin.token, 400, { reviewed: false });
+  await confirmBoundary(areaB.districtAdmin.token, 409, { release: 'stale' });
+  const activation = await confirmBoundary(areaB.districtAdmin.token, 200);
+  assert.match(activation.area.coverageRef, /^file:[0-9a-f]{64}$/);
+  await confirmBoundary(areaB.stateAdmin.token, 409);
+  const savedCoverage = await Jurisdiction.findById(city._id).lean();
+  assert.equal(savedCoverage.coverageSourceCode, '1001');
+  assert.equal(savedCoverage.coverageConfirmedBy.toString(), areaB.districtAdmin.id);
+  assert.ok(savedCoverage.coverageConfirmedAt instanceof Date);
+
+  const catalogReport = await submitCityReport(74.5);
+  assert.equal(reverseRequests, reverseBeforeCatalogCoverage, 'Confirmed coverage routes without consulting the map provider');
+  for (const staff of [cityAdmin, areaB.districtAdmin, areaB.stateAdmin]) {
+    assert.equal((await request(`/api/reports/${catalogReport._id}`, { token: staff.token })).report.municipalityId.name, city.name);
+  }
+  await request(`/api/reports/${catalogReport._id}`, { token: areaA.stateAdmin.token, status: 403 });
+
+  const contactCredentials = credentials('ward-contact', 'A');
+  const contact = await User.create({ ...contactCredentials, name: 'Ward contact', role: 'citizen', isEmailVerified: true });
+  const contactToken = await login(contactCredentials);
+  const contactPath = `/api/users/${contact._id}/status`;
+  await request(contactPath, { token: areaA.localAdmin.token, method: 'PATCH', status: 403,
+    body: { representativeWardId: areaA.ward._id } });
+  await request(contactPath, { token: nationalToken, method: 'PATCH', body: { representativeWardId: areaA.ward._id } });
+  const voiceCaptureId = await captureAt(19.06, 73.05, 'voice');
+  const voiceForm = new FormData();
+  voiceForm.set('captureId', voiceCaptureId);
+  voiceForm.set('category', 'water');
+  voiceForm.set('description', 'Private voice evidence');
+  voiceForm.set('lat', '0');
+  voiceForm.set('lng', '0');
+  voiceForm.set('voice', new Blob([new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0, 0, 0, 0, 0, 0, 0, 0])], { type: 'audio/webm' }), 'voice.webm');
+  const voice = (await request('/api/reports', { token: citizen, body: voiceForm, status: 201 })).report;
+  assert.deepEqual(voice.location.coordinates, [73.05, 19.06]);
+  assert.equal(voice.hasVoice, true);
+  assert.equal(voice.voice, undefined);
+  assert.equal(voice.authorityId._id, areaA.water._id);
+  await request('/api/reports', { token: citizen, body: voiceForm, status: 409 });
+  await request(`/api/reports/${voice._id}/voice`, { token: contactToken, status: 404 });
+  await request(`/api/reports/${voice._id}/voice`, { token: areaB.officer.token, status: 404 });
+  for (const token of [citizen, areaA.officer.token]) {
+    assert.deepEqual(await request(`/api/reports/${voice._id}/voice`, { token }), { url: 'https://example.invalid/signed-voice' });
+  }
+  const merged = await request('/api/reports', { token: citizen, status: 200, body: await reportPhoto({
+    category: 'water', description: 'Same leak', lat: 19.06005, lng: 73.05,
+  }) });
+  assert.equal(merged.report._id, voice._id);
+  await request('/api/reports', { token: citizen, status: 201, body: await reportPhoto({
+    category: 'water', description: 'Different leak', lat: 19.06019, lng: 73.05,
+  }) });
+
   for (let attempt = 0; attempt < 30; attempt++) {
     const notifications = (await request('/api/notifications', { token: citizen })).notifications;
-    if (notifications.some(({ title, reportId }) => title.startsWith('Report Resolved:') && reportId === report._id)) return;
+    const wardNotice = await Notification.findOne({ userId: contact._id, reportId: voice._id, type: 'corporator_report' }).lean();
+    const officerNotice = await Notification.findOne({ userId: areaA.officer.id, reportId: voice._id, type: 'ward_new_report' }).lean();
+    if (notifications.some(({ title, reportId }) => title.startsWith('Report Resolved:') && reportId === report._id) && wardNotice && officerNotice) {
+      assert.equal(wardNotice.message, 'water reported near 19.06000, 73.05000.');
+      assert.equal(wardNotice.link, '');
+      assert(await Notification.exists({ userId: areaA.officer.id, reportId: report._id, type: 'officer_appreciation' }));
+      return;
+    }
     await delay(100);
   }
-  assert.fail('The citizen did not receive a stored resolution notification.');
+  assert.fail('A citizen resolution notice or a scoped new-report notification was not delivered.');
 });

@@ -68,4 +68,23 @@ const upload = multer({
 
 upload.validateImageBuffer = validateImageBuffer;
 
+const voiceMimeTypes = new Set(['audio/mp4', 'audio/m4a', 'audio/x-m4a', 'audio/webm', 'audio/ogg']);
+upload.validateVoiceBuffer = ({ mimetype, buffer }) => {
+  if (!buffer || buffer.length < 12 || !voiceMimeTypes.has(mimetype)) return false;
+  if (mimetype === 'audio/webm') return buffer.readUInt32BE(0) === 0x1a45dfa3;
+  if (mimetype === 'audio/ogg') return buffer.toString('ascii', 0, 4) === 'OggS';
+  return buffer.toString('ascii', 4, 8) === 'ftyp';
+};
+
+upload.reportEvidence = multer({
+  storage,
+  limits: { fileSize: 5 * 1024 * 1024, files: 1, fields: 8 },
+  fileFilter(req, file, cb) {
+    if (file.fieldname === 'photo') return fileFilter(req, file, cb);
+    return voiceMimeTypes.has(file.mimetype)
+      ? cb(null, true)
+      : cb(Object.assign(new Error('Use a supported audio recording.'), { statusCode: 400 }));
+  },
+}).fields([{ name: 'photo', maxCount: 1 }, { name: 'voice', maxCount: 1 }]);
+
 module.exports = upload;

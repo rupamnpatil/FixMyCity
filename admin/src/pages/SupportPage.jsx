@@ -5,7 +5,7 @@ import SearchField from '../components/SearchField';
 import LanguageSelect from '../components/LanguageSelect';
 import { useLanguage } from '../context/LanguageContext';
 
-const topics = ['report', 'near', 'repair', 'delete'];
+const topics = ['report', 'near', 'visibility', 'repair', 'delete'];
 
 export default function SupportPage() {
   const { t, locale } = useLanguage();

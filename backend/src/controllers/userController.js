@@ -3,6 +3,7 @@ const bcrypt = require('bcryptjs');
 const User = require('../models/User');
 const { readResidence } = require('../services/residenceService');
 const Report = require('../models/Report');
+const ReportCapture = require('../models/ReportCapture');
 const Notification = require('../models/Notification');
 const Authority = require('../models/Authority');
 const { refreshUserBadges, BADGE_RULES } = require('../services/gamificationService');
@@ -10,25 +11,32 @@ const { signToken, serializeUser, resetCodeFields, isValidNewPassword, PASSWORD_
 const { sanitizeReportForPublic } = require('./reportController');
 const disconnectUser = require('../sockets/disconnectUser');
 const { isNationalAdmin } = require('../services/staffScope');
+const { deletePrivateVoice } = require('../config/cloudinary');
 
 const escapeRegex = (str) => String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 exports.escapeRegex = escapeRegex;
-const STAFF_USER_FIELDS = 'name email phone role authorityId jurisdictionId isSuspended isEmailVerified isPhoneVerified points';
+const STAFF_USER_FIELDS = 'name email phone role authorityId representativeWardId jurisdictionId isSuspended isEmailVerified isPhoneVerified points';
 
 /**
  * Anonymize user civic records while removing all personal PII and indexed vote/flag links.
  * Preserves public infrastructure history without full-collection scans.
  */
 const anonymizeUserReportsAndInteractions = async (userId) => {
+  const voiceReports = await Report.find({ $or: [
+    { reporterId: userId, 'voice.publicId': { $exists: true } },
+    { corroborations: { $elemMatch: { userId, 'voice.publicId': { $exists: true } } } },
+  ] }).select('reporterId voice corroborations.userId corroborations.voice').lean();
+  const owned = (id) => String(id) === String(userId);
   await Promise.all([
+    ReportCapture.deleteMany({ userId }),
     Report.updateMany(
       { reporterId: userId },
-      { $set: { reporterId: null, isReporterDeleted: true } }
+      { $set: { reporterId: null, isReporterDeleted: true }, $unset: { voice: 1 } }
     ),
     Report.updateMany(
       { 'corroborations.userId': userId },
-      { $set: { 'corroborations.$[elem].userId': null } },
+      { $set: { 'corroborations.$[elem].userId': null }, $unset: { 'corroborations.$[elem].voice': 1 } },
       { arrayFilters: [{ 'elem.userId': userId }] }
     ),
     Report.updateMany(
@@ -40,6 +48,12 @@ const anonymizeUserReportsAndInteractions = async (userId) => {
       { $pull: { flags: { userId } } }
     ),
   ]);
+  for (const report of voiceReports) {
+    if (owned(report.reporterId)) await deletePrivateVoice(report.voice);
+    for (const evidence of report.corroborations) {
+      if (owned(evidence.userId)) await deletePrivateVoice(evidence.voice);
+    }
+  }
 
   // Synchronize upvoteCount accurately for reports that had this user's vote
   await Report.updateMany(
@@ -61,7 +75,7 @@ exports.getMyStats = async (req, res) => {
     Report.aggregate([
       { $match: { 'corroborations.userId': userId } },
       { $unwind: '$corroborations' },
-      { $match: { 'corroborations.userId': userId } },
+      { $match: { 'corroborations.userId': userId, 'corroborations.photoUrl': { $gt: '' } } },
       { $count: 'total' },
     ]),
   ]);
@@ -77,16 +91,23 @@ exports.getMyStats = async (req, res) => {
   });
 };
 
-exports.getLeaderboard = async (_req, res) => {
+exports.getLeaderboard = async (req, res) => {
   const users = await User.find({ role: 'citizen', isSuspended: { $ne: true } })
     .sort('-points')
     .limit(10)
-    .select('name isPhoneVerified isEmailVerified points badges');
+    .select('points badges');
 
-  res.json({ success: true, leaderboard: users });
+  res.json({ success: true, leaderboard: users.map((user, index) => ({
+    _id: `rank-${index + 1}`, name: `Citizen ${index + 1}`,
+    points: user.points, badges: user.badges, isMe: String(user._id) === String(req.user._id),
+  })) });
 };
 
 exports.getUserById = async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.id) ||
+      (!isNationalAdmin(req.user) && String(req.params.id) !== String(req.user._id))) {
+    return res.status(404).json({ success: false, message: 'User not found' });
+  }
   const user = await User.findById(req.params.id).select('name points badges createdAt');
   if (!user) return res.status(404).json({ success: false, message: 'User not found' });
   res.json({ success: true, user });
@@ -340,7 +361,7 @@ exports.updateUserByAdmin = async (req, res) => {
   if (!user) return res.status(404).json({ success: false, message: 'User not found.' });
   if (user.jurisdictionId || user.role === 'regional_admin') return res.status(400).json({ success: false, message: 'Manage delegated administrators in Areas and staff.' });
 
-  const { isSuspended, role, authorityId } = req.body;
+  const { isSuspended, role, authorityId, representativeWardId } = req.body;
   let revokeTokens = false;
 
   if (typeof isSuspended === 'boolean' && isSuspended !== user.isSuspended) {
@@ -349,6 +370,7 @@ exports.updateUserByAdmin = async (req, res) => {
   }
   if ((role === 'citizen' || role === 'admin') && role !== user.role) {
     user.role = role;
+    user.representativeWardId = null;
     revokeTokens = true;
   }
   if (authorityId !== undefined && String(authorityId || '') !== String(user.authorityId || '')) {
@@ -357,6 +379,17 @@ exports.updateUserByAdmin = async (req, res) => {
     }
     user.authorityId = authorityId || null;
     revokeTokens = true;
+  }
+
+  if (representativeWardId !== undefined) {
+    if (representativeWardId && (
+      user.role !== 'citizen' || user.isSuspended || !(user.isEmailVerified || user.isPhoneVerified) ||
+      !mongoose.isValidObjectId(representativeWardId) ||
+      !(await Authority.exists({ _id: representativeWardId, wardId: null }))
+    )) {
+      return res.status(400).json({ success: false, message: 'Choose an existing ward and an active, verified citizen account.' });
+    }
+    user.representativeWardId = representativeWardId || null;
   }
 
   if (revokeTokens) {
