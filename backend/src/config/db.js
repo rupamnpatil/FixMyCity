@@ -1,15 +1,4 @@
-const dns = require('dns');
 const mongoose = require('mongoose');
-
-// Configure IPv4 first and public DNS to resolve Atlas SRV records reliably on Windows
-if (dns.setDefaultResultOrder) {
-  dns.setDefaultResultOrder('ipv4first');
-}
-try {
-  dns.setServers(['8.8.8.8', '1.1.1.1', '8.8.4.4']);
-} catch (e) {
-  // Ignore if not supported in environment
-}
 
 const connectDB = async () => {
   try {

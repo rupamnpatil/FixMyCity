@@ -1,5 +1,5 @@
 import { io } from 'socket.io-client';
-import { demoMode } from './config';
+import { apiBase, demoMode } from './config';
 
 type Listener = (data?: unknown) => void;
 const events = new EventTarget();
@@ -13,7 +13,7 @@ export function emitDemo(event: string, data: unknown, recipients?: string[]) {
 
 export function connectSocket(token: string) {
   if (!demoMode) {
-    return io(import.meta.env.VITE_SOCKET_URL || 'http://localhost:5000', {
+    return io(import.meta.env.VITE_SOCKET_URL || new URL(apiBase, window.location.origin).origin, {
       auth: { token }, transports: ['websocket', 'polling'],
     });
   }

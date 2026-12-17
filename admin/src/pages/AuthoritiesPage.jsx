@@ -70,6 +70,7 @@ export default function AuthoritiesPage() {
   const { showToast, confirm } = useToast();
   const isWardOfficer = Boolean(user?.authorityId);
   const localAdmin = Boolean(user?.jurisdictionId);
+  const chooseWardCity = localAdmin && user?.jurisdiction?.type !== 'municipality';
 
   const [authorities, setAuthorities] = useState([]);
   const [departments, setDepartments] = useState(existingDepartments);
@@ -86,6 +87,8 @@ export default function AuthoritiesPage() {
 
   const [name, setName] = useState('');
   const [department, setDepartment] = useState('Roads');
+  const [municipalityId, setMunicipalityId] = useState('');
+  const [cities, setCities] = useState([]);
   const [inputMode, setInputMode] = useState('draw');
   const [drawPoints, setDrawPoints] = useState([]);
   const [bbox, setBbox] = useState({ minLat: '', maxLat: '', minLng: '', maxLng: '' });
@@ -109,6 +112,7 @@ export default function AuthoritiesPage() {
   const visibleWards = wards.filter(({ name }) => name.toLowerCase().includes(wardSearch));
   const editing = mode === 'edit';
   const testing = mode === 'test';
+  const needsWardCity = chooseWardCity && mode === 'add' && !parentWard;
 
   const fetchAuthorities = async () => {
     setLoadFailed(false);
@@ -132,6 +136,15 @@ export default function AuthoritiesPage() {
   }, []);
 
   useEffect(() => {
+    if (!needsWardCity) return;
+    const request = new AbortController();
+    client.get('/jurisdictions', { signal: request.signal }).then(({ data }) => {
+      setCities(data.areas.filter((area) => area.type === 'municipality'));
+    }).catch(() => { if (!request.signal.aborted) showToast(t('areas.loadError'), 'error'); });
+    return () => request.abort();
+  }, [needsWardCity]);
+
+  useEffect(() => {
     if (mode === 'edit' || mode === 'add') {
       formRef.current?.focus();
       formRef.current?.scrollIntoView({ block: 'nearest' });
@@ -143,6 +156,7 @@ export default function AuthoritiesPage() {
     setParentWard(null);
     setName('');
     setDepartment('Roads');
+    setMunicipalityId('');
     setInputMode('draw');
     setDrawPoints([]);
     setBbox({ minLat: '', maxLat: '', minLng: '', maxLng: '' });
@@ -189,6 +203,7 @@ export default function AuthoritiesPage() {
     if (!parentWard && !name.trim()) return showToast('Please enter a ward/zone name.', 'error');
 
     const payload = parentWard ? { wardId: parentWard._id, department } : { name: name.trim(), department };
+    if (needsWardCity) payload.municipalityId = municipalityId;
     if (!parentWard && inputMode === 'draw') {
       if (drawPoints.length < 3) {
         return showToast('Click at least 3 points on the map to form a boundary.', 'error');
@@ -344,6 +359,14 @@ export default function AuthoritiesPage() {
               required
             />
           </div>}
+
+          {needsWardCity && <label className="block text-sm font-semibold">
+            {t('areas.municipality')}
+            <select className="atlas-ward-input mt-1" required value={municipalityId} onChange={(event) => setMunicipalityId(event.target.value)}>
+              <option value="" disabled>{t('areas.chooseArea')}</option>
+              {cities.map((city) => <option key={city._id} value={city._id}>{city.name}</option>)}
+            </select>
+          </label>}
 
           <div>
             <label htmlFor="coverage-department" className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block mb-1">
@@ -529,11 +552,11 @@ export default function AuthoritiesPage() {
                         {Number.isInteger(team.openReportCount) && <span>{t(team.openReportCount === 1 ? 'staff.openReportOne' : 'staff.openReportMany', { count: team.openReportCount })}</span>}
                       </div>
                       <Link className="inline-flex min-h-9 items-center text-sm font-semibold text-teal-800 underline"
-                        to={`/admin/${localAdmin ? 'areas' : 'super/users'}?team=${encodeURIComponent(team._id)}`}>{t('staff.assignOfficers')}</Link>
+                        to={`/admin/${demoMode ? 'super/users' : 'areas'}?team=${encodeURIComponent(team._id)}`}>{t('staff.assignOfficers')}</Link>
                     </div>
-                    {!localAdmin && <button type="button" aria-label={t(team.wardId ? 'staff.removeDepartment' : 'staff.removeWard')} className="atlas-team-delete" onClick={() => handleDelete(team)}>
+                    <button type="button" aria-label={t(team.wardId ? 'staff.removeDepartment' : 'staff.removeWard')} className="atlas-team-delete" onClick={() => handleDelete(team)}>
                       <Trash2 size={16} aria-hidden="true" />
-                    </button>}
+                    </button>
                   </article>
                 ))}
               </div>
@@ -598,7 +621,7 @@ export default function AuthoritiesPage() {
                     <p>{t('staff.coveringTeam', { dept: getDepartmentLabel(locateResult.routing.department) })}</p>
                   )}
                   {locateResult.routing?.activeOfficers === 0 ? (
-                    <p className="text-amber-900">{t('staff.noStaff')} <Link to={`/admin/${localAdmin ? 'areas' : 'super/users'}?team=${encodeURIComponent(locateResult.authority._id)}`} className="font-bold underline">{t('staff.assign')}</Link></p>
+                    <p className="text-amber-900">{t('staff.noStaff')} <Link to={`/admin/${demoMode ? 'super/users' : 'areas'}?team=${encodeURIComponent(locateResult.authority._id)}`} className="font-bold underline">{t('staff.assign')}</Link></p>
                   ) : Number.isInteger(locateResult.routing?.activeOfficers) && (
                     <p>{t(locateResult.routing.activeOfficers === 1 ? 'staff.officerOne' : 'staff.officerMany', { count: locateResult.routing.activeOfficers })}</p>
                   )}
@@ -627,8 +650,8 @@ export default function AuthoritiesPage() {
 
         <div className="atlas-ward-canvas relative flex-1">
           <MapContainer
-            center={demoMode ? [18.5204, 73.8567] : [19.4, 72.85]}
-            zoom={10}
+            center={demoMode ? [18.5204, 73.8567] : [22.5, 79]}
+            zoom={demoMode ? 10 : 4}
             style={{ width: '100%', height: '100%' }}
           >
             <TileLayer

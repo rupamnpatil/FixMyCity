@@ -46,8 +46,10 @@ const userSchema = new mongoose.Schema(
       default: null,
     },
     jurisdictionId: { type: mongoose.Schema.Types.ObjectId, ref: 'Jurisdiction', default: null },
+    isAreaOfficial: { type: Boolean, default: false },
+    reportCategories: { type: [String], default: undefined },
     appointedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
-    staffActions: { type: [{ actorId: mongoose.Schema.Types.ObjectId, action: String, at: Date }], select: false, default: undefined },
+    staffActions: { type: [{ actorId: mongoose.Schema.Types.ObjectId, action: String, at: Date, reportCategories: { type: [String], default: undefined } }], select: false, default: undefined },
     fcmToken: { type: String, default: null },
     residence: { type: residenceSchema, select: false },
     // Gamification

@@ -32,13 +32,14 @@ export default function MapScreen({ navigation }) {
 
   // ── On mount: request location ─────────────────────────
   useEffect(() => {
+    client.get('/reports/my')
+      .then(({ data }) => setReports(data.reports || []))
+      .catch(() => {})
+      .finally(() => setLoading(false));
     (async () => {
       try {
         const { status } = await Location.requestForegroundPermissionsAsync();
-        if (status !== 'granted') {
-          fetchNearbyReports(DEFAULT_CENTER[0], DEFAULT_CENTER[1]);
-          return;
-        }
+        if (status !== 'granted') return;
         const loc = await Location.getCurrentPositionAsync({
           accuracy: Location.Accuracy.Balanced,
         });
@@ -51,24 +52,11 @@ export default function MapScreen({ navigation }) {
           mapRef.current?.recenter(coords.lat, coords.lng, 15);
         }, 600);
 
-        fetchNearbyReports(coords.lat, coords.lng);
       } catch (err) {
         console.log('Location error:', err.message);
-        fetchNearbyReports(DEFAULT_CENTER[0], DEFAULT_CENTER[1]);
       }
     })();
   }, []);
-
-  const fetchNearbyReports = async (lat, lng) => {
-    try {
-      const res = await client.get(`/reports/nearby?lat=${lat}&lng=${lng}&radius=50000`);
-      setReports(res.data.reports || []);
-    } catch (err) {
-      console.log('Nearby error:', err.message);
-    } finally {
-      setLoading(false);
-    }
-  };
 
   // ── Debounced auto-search via Photon ────────────────────
   const searchPhoton = async (text) => {
@@ -150,9 +138,9 @@ export default function MapScreen({ navigation }) {
     mapRef.current?.setUserLocation(userLocation.lat, userLocation.lng);
   };
 
-  const markers = reports.map((r) => ({
+  const markers = reports.filter((r) => Array.isArray(r.location?.coordinates)).map((r) => ({
     latLng: [r.location.coordinates[1], r.location.coordinates[0]],
-    title: `${r.category.toUpperCase()}: ${r.description}`,
+    title: r.category.replaceAll('_', ' '),
   }));
 
   return (

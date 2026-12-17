@@ -24,7 +24,8 @@ const uploadToCloudinary = (fileBuffer, folder = 'civic_reports') => {
       {
         folder,
         resource_type: 'image',
-        transformation: [{ width: 1200, crop: 'limit' }, { quality: 'auto:good' }],
+        type: 'authenticated',
+        transformation: [{ width: 1200, crop: 'limit' }, { quality: 'auto:good', flags: 'strip_profile' }],
       },
       (error, result) => {
         if (error) return reject(error);
@@ -35,20 +36,28 @@ const uploadToCloudinary = (fileBuffer, folder = 'civic_reports') => {
   });
 };
 
-const extractPublicIdFromUrl = (url) => {
-  if (!url || typeof url !== 'string' || !url.includes('res.cloudinary.com')) {
-    return null;
-  }
-  const match = url.match(/\/upload\/(?:v\d+\/)?(.+)\.[a-zA-Z0-9]+$/);
-  return match ? match[1] : null;
+const readPhotoAsset = (url) => {
+  if (typeof url !== 'string') return null;
+  const match = url.match(/^https:\/\/res\.cloudinary\.com\/([^/]+)\/image\/(upload|authenticated)\/(?:s--[\w-]+--\/)?(?:v\d+\/)?([^?#]+)\.([a-z\d]+)$/i);
+  return match ? { cloud: match[1], type: match[2], publicId: match[3], format: match[4] } : null;
+};
+
+const reportPhotoUrl = (url) => {
+  if (!url) return '';
+  const asset = readPhotoAsset(url);
+  if (asset?.type !== 'authenticated') return url;
+  if (!isCloudinaryConfigured() || asset.cloud !== process.env.CLOUDINARY_CLOUD_NAME) return '';
+  return cloudinary.utils.private_download_url(asset.publicId, asset.format, {
+    type: asset.type, resource_type: 'image', attachment: false, expires_at: Math.floor(Date.now() / 1000) + 3600,
+  });
 };
 
 const deleteFromCloudinaryByUrl = async (url) => {
   try {
     if (!isCloudinaryConfigured()) return null;
-    const publicId = extractPublicIdFromUrl(url);
-    if (!publicId) return null;
-    return await cloudinary.uploader.destroy(publicId);
+    const asset = readPhotoAsset(url);
+    if (!asset || asset.cloud !== process.env.CLOUDINARY_CLOUD_NAME) return null;
+    return await cloudinary.uploader.destroy(asset.publicId, { resource_type: 'image', type: asset.type, invalidate: true });
   } catch (err) {
     console.warn('⚠️ Cloudinary delete warning:', err.message);
     return null;
@@ -72,7 +81,7 @@ const uploadPrivateVoice = async (buffer) => {
       ...voiceOptions,
       folder: 'civic_voice',
       format: 'm4a',
-      allowed_formats: ['webm', 'ogg', 'm4a', 'mp4'],
+      media_metadata: true,
     }, (error, result) => error ? reject(error) : resolve(result)).end(buffer);
   });
   const voice = { publicId: asset.public_id, format: asset.format };
@@ -91,6 +100,8 @@ const privateVoiceUrl = (voice) => cloudinary.utils.private_download_url(voice.p
 module.exports = {
   cloudinary,
   uploadToCloudinary,
+  readPhotoAsset,
+  reportPhotoUrl,
   deleteFromCloudinaryByUrl,
   isCloudinaryConfigured,
   uploadPrivateVoice,

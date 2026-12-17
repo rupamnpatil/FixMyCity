@@ -39,7 +39,8 @@ app.use(
 );
 
 if (process.env.NODE_ENV !== 'test') {
-  app.use(morgan(process.env.NODE_ENV === 'production' ? 'combined' : 'dev'));
+  morgan.token('request-path', (req) => req.path);
+  app.use(morgan(':method :request-path :status :response-time ms'));
 }
 
 // Per-request timeout guard registered before routes so stalled handlers never hang indefinitely

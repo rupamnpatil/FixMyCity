@@ -46,28 +46,31 @@ function profile(account: Account) {
   const { password: _, tokenVersion: __, residence: ___, ...publicAccount } = account;
   return { ...publicAccount, id: account._id, authorityId: wardById(account.authorityId), smsVerificationAvailable: true };
 }
-function ticket(report: Report, user: Account) {
+function ticket(report: Report, user: Account, summaryOnly = false) {
   const reporter = accountById(report.reporter);
   const staff = user.role === 'admin';
+  const owner = report.reporter === user._id;
   const { reporter: _reporter, voters, flags, corroborations, statusHistory, staffRecognized: _staffRecognized, ...visible } = report;
+  const summary = {
+    _id: report._id, category: report.category, status: report.status,
+    reporterId: { name: reporter?._id === roles.citizen ? 'ABC' : 'XYZ' },
+    upvoteCount: voters.length, hasUpvoted: voters.includes(user._id), isOwnReport: owner,
+  };
+  if (summaryOnly || (!staff && !owner)) return summary;
   const resolutionMinutes = report.status === 'resolved' && report.resolvedAt
     ? Math.floor((Date.parse(report.resolvedAt) - Date.parse(report.createdAt)) / 60000) : undefined;
   return {
     ...visible,
-    reporterId: reporter && staff && !user.authorityId ? {
-      name: reporter.name, email: reporter.email, phone: reporter.phone,
-    } : { name: reporter ? reporter._id === roles.citizen ? 'ABC' : 'XYZ' : 'Deleted Citizen' },
+    ...summary,
     isReporterDeleted: !reporter,
     authorityId: wardById(report.ward),
-    upvoteCount: voters.length,
     userUpvoted: voters.includes(user._id),
-    hasUpvoted: voters.includes(user._id),
     flags: staff ? flags.map(({ userId: _userId, ...flag }) => flag) : undefined,
-    isOwner: report.reporter === user._id,
-    isOwnReport: report.reporter === user._id,
+    isOwner: owner,
     hasFlagged: report.flags.some((flag) => flag.userId === user._id),
-    corroborations: corroborations.map(({ userId: _userId, ...item }) => item),
-    statusHistory: statusHistory.map(({ changedBy: _changedBy, ...item }) => item),
+    corroborations: corroborations.filter((item) => staff || item.userId === user._id)
+      .map(({ userId: _userId, ...item }) => item),
+    statusHistory: statusHistory.map(({ changedBy: _changedBy, ...item }) => ({ ...item, note: staff ? item.note : '' })),
     resolutionMinutes,
     resolvedOnTime: resolutionMinutes !== undefined && resolutionMinutes <= 72 * 60,
   };
@@ -136,18 +139,14 @@ function notifyQueue(report: Report) {
   const admins = db.accounts.filter((entry) => entry.role === 'admin' && !entry.isSuspended);
   const queueOfficers = admins.filter((entry) => entry.authorityId === report.ward);
   const recipients = queueOfficers.length ? queueOfficers : admins.filter((entry) => !entry.authorityId);
-  const unstaffed = Boolean(report.ward && !queueOfficers.length);
-  const title = unstaffed ? `Unstaffed queue: ${wardById(report.ward)?.name}` : report.ward ? 'New civic report' : 'New unassigned civic report';
-  const [lng, lat] = report.location.coordinates;
-  const message = `${report.category.replaceAll('_', ' ')} reported near ${lat.toFixed(5)}, ${lng.toFixed(5)}.`;
-  recipients.forEach((entry) => notify(entry._id, title, message, `/admin?ticket=${report._id}`));
+  recipients.forEach((entry) => notify(entry._id, 'New civic report', 'Sign in to review the report in your staff queue.', `/admin?ticket=${report._id}`));
   const team = wardById(report.ward);
   const wardId = team?.wardId || team?._id;
   if (!wardId) return;
   for (const account of db.accounts) {
     if (account.role === 'citizen' && !account.isSuspended && account.representativeWardId === wardId &&
         (account.isEmailVerified || account.isPhoneVerified)) {
-      notify(account._id, 'New ward report', message, '');
+      notify(account._id, 'New ward report', 'A civic report was received in your assigned ward.', '');
     }
   }
 }
@@ -156,7 +155,7 @@ function reportEvent(name: string, report: Report) {
     if (user.role === 'admin' && user.authorityId && user.authorityId !== report.ward) continue;
     const payload = name === 'report:deleted' ? { id: report._id, _id: report._id }
       : name === 'report:upvote' ? { _id: report._id, reportId: report._id, id: report._id, upvotes: report.voters.length, upvoteCount: report.voters.length }
-        : ticket(report, user);
+        : ticket(report, user, true);
     emitDemo(name, payload, [user._id]);
   }
 }
@@ -356,16 +355,15 @@ export async function demoRequest(method: string, url: URL, input: Input, auth: 
       if (unstaffed && (!active(row) || (row.ward && wardById(row.ward) && !unstaffed.has(row.ward)))) return false;
       if (path === '/reports' && query.get('department') && wardById(row.ward)?.department !== query.get('department')) return false;
       if (path === '/reports/my' && row.reporter !== user._id) return false;
-      if (path === '/reports/nearby' && !near(row, lng, lat, Number(query.get('radius')) || 5000)) return false;
+      if (path === '/reports/nearby' && (row.reporter !== user._id || !near(row, lng, lat, Number(query.get('radius')) || 5000))) return false;
       if (duplicateQueue !== undefined && row.ward !== duplicateQueue) return false;
       if (query.get('activeOnly') === 'true' && !active(row)) return false;
       if (query.get('status') && row.status !== query.get('status')) return false;
       if (query.get('category') && row.category !== query.get('category')) return false;
       if (query.get('flagged') === 'true' && !row.flags.length) return false;
       if (query.get('overdue') === 'true' && (!active(row) || Date.now() - Date.parse(row.createdAt) < 72 * 3600000)) return false;
-      const reporter = accountById(row.reporter);
-      const fields = [row._id, row.description, row.address, row.category, reporter?.name, wardById(row.ward)?.name];
-      if (path === '/reports') fields.push(reporter?.phone);
+      const fields = [row._id, row.category];
+      if (path === '/reports') fields.push(row.description, row.address, wardById(row.ward)?.name || '');
       if (!terms.every((term) => fields.some((value) => value?.toLowerCase().includes(term.replace(/^#/, ''))))) return false;
       const ward = query.get('authorityId');
       if (ward && !user.authorityId && (row.ward || 'unassigned') !== ward) return false;
@@ -383,7 +381,8 @@ export async function demoRequest(method: string, url: URL, input: Input, auth: 
     const limit = Math.min(1000, Math.max(1, Number(query.get('limit')) || 100));
     const totalCount = rows.length;
     rows = rows.slice((page - 1) * limit, page * limit);
-    return ok({ reports: reportRows(rows), count: rows.length, totalCount, page, totalPages: Math.max(1, Math.ceil(totalCount / limit)), ...(attention ? { attention: true } : {}) });
+    return ok({ reports: path === '/reports/feed' ? rows.map((row) => ticket(row, user, true)) : reportRows(rows),
+      count: rows.length, totalCount, page, totalPages: Math.max(1, Math.ceil(totalCount / limit)), ...(attention ? { attention: true } : {}) });
   }
   const vote = (report: Report, toggle: boolean) => {
     if (report.reporter === user._id) fail(400, 'You cannot upvote your own report.');
@@ -433,7 +432,15 @@ export async function demoRequest(method: string, url: URL, input: Input, auth: 
     if (!report) fail(404, 'Report not found.');
     const owner = report.reporter === user._id;
     if (staff && !scoped(report)) fail(403, 'This ticket is outside your assigned ward.');
-    if (get && !action) return ok({ report: ticket(report, user) });
+    if (get && !action) {
+      return ok({ report: ticket(report, user), ...(superAdmin && { canViewReporterContact: Boolean(accountById(report.reporter)) }) });
+    }
+    if (post && action === 'reporter-contact') {
+      requireSuper();
+      if (!['clarify_report', 'coordinate_repair', 'verify_resolution'].includes(text(input.purpose))) fail(400, 'Choose a reason to view reporter contact details.');
+      const reporter = accountById(report.reporter);
+      return ok({ reporter: reporter ? { name: reporter.name, email: reporter.email, phone: reporter.phone } : null });
+    }
     if (post && action === 'upvote') {
       const upvoted = vote(report, true);
       persist();
@@ -442,12 +449,11 @@ export async function demoRequest(method: string, url: URL, input: Input, auth: 
     if (post && action === 'flag') {
       if (!report.flags.some((flag) => flag.userId === user._id)) report.flags.push({ userId: user._id, reason: text(input.reason).slice(0, 200) || 'Abuse or spam', createdAt: now() });
     } else if (remove && action === 'flags') {
-      requireStaff();
+      requireSuper();
       report.flags = [];
     } else if (patch && action === 'manage') {
-      requireStaff();
+      requireSuper();
       if ('authorityId' in input) {
-        requireSuper();
         const ward = text(input.authorityId);
         if (ward && !wardById(ward)) fail(404, 'Ward not found.');
         const previousWard = report.ward;
@@ -466,6 +472,7 @@ export async function demoRequest(method: string, url: URL, input: Input, auth: 
       const status = text(input.status);
       const note = text(input.note);
       if (!statuses.includes(status) || note.length < 5) fail(400, 'Choose a status and enter a note of at least five characters.');
+      if (status === 'submitted' || status === 'rejected') requireSuper();
       if (status === 'resolved') {
         report.resolvedPhotoUrl = await photo(input.photo);
         report.resolvedAt = now();
@@ -479,7 +486,7 @@ export async function demoRequest(method: string, url: URL, input: Input, auth: 
       }
       report.status = status;
       report.statusHistory.push({ status, note, changedBy: user._id, timestamp: now() });
-      if (report.reporter) notify(report.reporter, 'Report status updated', note, `/app/ticket/${report._id}`);
+      if (report.reporter) notify(report.reporter, 'Report status updated', 'Sign in to view the latest report status.', `/app/ticket/${report._id}`);
     } else if (post && action === 'reopen') {
       const reason = text(input.reason);
       if (!owner || report.status !== 'resolved' || reason.length < 5) fail(400, 'Only the owner can reopen a resolved report with a reason.');
@@ -493,6 +500,7 @@ export async function demoRequest(method: string, url: URL, input: Input, auth: 
       if (!description || description.length > 500 || !categories.includes(category)) fail(400, 'Check the description and category.');
       Object.assign(report, { description, category });
     } else if (remove && !action) {
+      if (staff) requireSuper();
       if (!staff && (!owner || report.status !== 'submitted')) fail(403, 'Only the owner may withdraw a submitted report.');
       db.reports.splice(db.reports.indexOf(report), 1);
       if (owner && !staff) user.points = Math.max(0, user.points - 10);
@@ -563,11 +571,13 @@ export async function demoRequest(method: string, url: URL, input: Input, auth: 
     (!item.expiresAt || Date.parse(item.expiresAt) > Date.now()) && (!user.authorityId || !item.authorityId || item.authorityId === user.authorityId)
   ).map((item) => ({ ...item, priority: item.severity, authorityId: wardById(item.authorityId), createdBy: { name: accountById(item.createdBy)?.name } })) });
   if (path === '/announcements' && post) {
-    requireStaff();
+    requireSuper();
     const title = text(input.title), body = text(input.body);
     if (!title || !body) fail(400, 'Enter a title and message.');
+    const expiresAt = text(input.expiresAt);
+    if (expiresAt && !(Date.parse(expiresAt) > Date.now())) fail(400, 'Alert expiry must be in the future.');
     const item = { _id: id(), title, body, severity: text(input.priority) || 'normal', authorityId: user.authorityId || text(input.authorityId) || null,
-      createdBy: user._id, createdAt: now(), expiresAt: text(input.expiresAt) || null };
+      createdBy: user._id, createdAt: now(), expiresAt: expiresAt || null };
     db.announcements.unshift(item);
     persist();
     emitDemo('announcement:new', { ...item, priority: item.severity, authorityId: wardById(item.authorityId) },
@@ -575,10 +585,9 @@ export async function demoRequest(method: string, url: URL, input: Input, auth: 
     return ok({ announcement: item });
   }
   if (path.startsWith('/announcements/') && remove) {
-    requireStaff();
+    requireSuper();
     const item = db.announcements.find((entry) => path === `/announcements/${entry._id}`);
     if (!item) fail(404, 'Advisory not found.');
-    if (!superAdmin && item.authorityId !== user.authorityId) fail(403, 'This advisory is outside your ward.');
     db.announcements.splice(db.announcements.indexOf(item), 1);
     persist();
     emitDemo('announcement:deleted', { id: item._id });

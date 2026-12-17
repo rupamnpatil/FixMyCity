@@ -1,4 +1,5 @@
 export const demoMode = import.meta.env.MODE === 'demo' && import.meta.env.VITE_DEMO_MODE === 'true';
+export const apiBase = import.meta.env.VITE_API_URL || (import.meta.env.DEV ? 'http://localhost:5000/api' : '/api');
 const configuredSupportEmail = import.meta.env.VITE_SUPPORT_EMAIL?.trim() || '';
 export const supportEmail = /^[^\s@?]+@[^\s@?]+\.[^\s@?]+$/.test(configuredSupportEmail) ? configuredSupportEmail : '';
 export const sessionKeys = demoMode

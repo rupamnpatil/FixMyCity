@@ -22,12 +22,12 @@ const getHostAddress = () => {
     }
   }
 
-  // Fallback to active LAN IP
-  return '192.168.1.14';
+  return Platform.OS === 'android' ? '10.0.2.2' : 'localhost';
 };
 
 export const SERVER_HOST = getHostAddress();
-export const SERVER_URL = process.env.EXPO_PUBLIC_API_URL?.replace(/\/+$/, '') || `http://${SERVER_HOST}:5000`;
+export const SERVER_URL = process.env.EXPO_PUBLIC_API_URL?.replace(/\/+$/, '') ||
+  (__DEV__ ? `http://${SERVER_HOST}:5000` : 'https://fixmycity-makq.onrender.com');
 export const API_URL = `${SERVER_URL}/api`;
 
 const client = axios.create({

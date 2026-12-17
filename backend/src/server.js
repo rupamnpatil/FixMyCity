@@ -7,11 +7,6 @@ if (process.env.NODE_ENV === 'production' && Buffer.byteLength(process.env.JWT_S
   process.exit(1);
 }
 
-const dns = require('dns');
-// Set public DNS to resolve Atlas SRV records reliably
-if (dns.setDefaultResultOrder) dns.setDefaultResultOrder('ipv4first');
-try { dns.setServers(['8.8.8.8', '1.1.1.1', '8.8.4.4']); } catch (e) {}
-
 const http = require('http');
 const { Server } = require('socket.io');
 const mongoose = require('mongoose');

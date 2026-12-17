@@ -1,4 +1,4 @@
-import { Camera, CheckCircle2, Flag, ShieldCheck, ThumbsUp } from 'lucide-react';
+import { Camera, CheckCircle2, Flag, ThumbsUp } from 'lucide-react';
 import StatusBadge from './StatusBadge';
 import { useLanguage } from '../context/LanguageContext';
 import { getTicketAge } from '../utils/timeAgo';
@@ -13,7 +13,6 @@ export default function ReportCard({ report, onClick, active }) {
   const age = getTicketAge(report.createdAt, report.status, t);
   const queueName = report.authorityId?.name || report.municipalityId?.name;
   const votes = report.upvoteCount ?? report.upvotes?.length ?? 0;
-  const verified = report.reporterId?.isEmailVerified || report.reporterId?.isPhoneVerified;
 
   return (
     <button type="button" aria-pressed={Boolean(active)} onClick={onClick}
@@ -47,8 +46,7 @@ export default function ReportCard({ report, onClick, active }) {
           {report.resolvedPhotoUrl && <CheckCircle2 size={13} className="text-emerald-700" aria-label={t('myReports.repairPhoto')} />}
         </span>
         <span className="atlas-muted flex min-w-0 items-center gap-1.5 text-xs">
-          <span className="min-w-0 truncate">{report.reporterId?.name || t('staff.citizenShort')}</span>
-          {verified && <ShieldCheck size={13} className="shrink-0 text-emerald-700" aria-label={t('staff.verified')} />}
+          <span className="min-w-0 truncate">{t('staff.citizenShort')}</span>
           {queueName && (
             <span className="min-w-0 truncate" title={queueName}>
               <span aria-hidden="true">· </span>{queueName}

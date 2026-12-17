@@ -31,11 +31,17 @@ test('two-district pilot goes from delegated setup through citizen verification 
   t.mock.method(media, 'privateVoiceUrl', () => 'https://example.invalid/signed-voice');
 
   const app = require('../src/app');
+  const liveEvents = [];
+  app.set('io', {
+    to: (room) => ({ emit: (event, payload) => liveEvents.push({ room, event, payload }) }),
+    in: () => ({ disconnectSockets() {} }),
+  });
   const User = require('../src/models/User');
   const Authority = require('../src/models/Authority');
   const Jurisdiction = require('../src/models/Jurisdiction');
   const Report = require('../src/models/Report');
   const Notification = require('../src/models/Notification');
+  const ReporterAccessLog = require('../src/models/ReporterAccessLog');
   const Announcement = require('../src/models/Announcement');
   const { processAnnouncementEmails } = require('../src/services/announcementEmailService');
   const { prepareMunicipalCatalog, publishMunicipalCatalog } = require('../src/services/municipalCatalog');
@@ -88,11 +94,11 @@ test('two-district pilot goes from delegated setup through citizen verification 
 
   async function configureDistrict(suffix, west) {
     const state = await createArea(nationalToken, 'state', suffix === 'A' ? 'Maharashtra' : 'Gujarat');
-    const stateAdmin = await appoint(nationalToken, 'state', suffix, { jurisdictionId: state._id });
+    const stateAdmin = await appoint(nationalToken, 'state', suffix, { jurisdictionId: state._id, official: true });
     const district = await createArea(stateAdmin.token, 'district', `District ${suffix}`, state._id);
-    const districtAdmin = await appoint(stateAdmin.token, 'district', suffix, { jurisdictionId: district._id });
+    const districtAdmin = await appoint(nationalToken, 'district', suffix, { jurisdictionId: district._id, official: true });
     const municipality = await createArea(districtAdmin.token, 'municipality', `Local body ${suffix}`, district._id);
-    const localAdmin = await appoint(districtAdmin.token, 'local', suffix, { jurisdictionId: municipality._id });
+    const localAdmin = await appoint(nationalToken, 'local', suffix, { jurisdictionId: municipality._id, official: true });
     const { authority: ward } = await request('/api/authorities', { token: localAdmin.token, status: 201,
       body: { name: 'Ward 01', department: 'Roads', bounds: { minLat: 19, maxLat: 19.1, minLng: west, maxLng: west + 0.1 } } });
     const { authority: water } = await request('/api/authorities', { token: localAdmin.token, status: 201,
@@ -108,6 +114,25 @@ test('two-district pilot goes from delegated setup through citizen verification 
   await request('/api/jurisdictions/staff', { token: areaB.districtAdmin.token, status: 403,
     body: { ...credentials('outside', 'area'), name: 'Outside assignment', jurisdictionId: areaA.municipality._id } });
   await request(`/api/authorities/${areaA.ward._id}`, { token: areaB.localAdmin.token, method: 'PATCH', status: 404, body: { name: 'Outside edit' } });
+  const newWard = { name: 'Operations ward', department: 'Roads', bounds: { minLat: 20, maxLat: 20.1, minLng: 73, maxLng: 73.1 } };
+  await request('/api/authorities', { token: areaA.stateAdmin.token, status: 404, body: { ...newWard, municipalityId: areaB.municipality._id } });
+  await request('/api/authorities', { token: areaA.officer.token, status: 403, body: { ...newWard, municipalityId: areaA.municipality._id } });
+  const { authority: operationsWard } = await request('/api/authorities', { token: areaA.stateAdmin.token, status: 201,
+    body: { ...newWard, municipalityId: areaA.municipality._id } });
+  assert.equal(operationsWard.municipalityId, areaA.municipality._id);
+  const { authority: operationsTeam } = await request('/api/authorities', { token: areaA.districtAdmin.token, status: 201,
+    body: { wardId: operationsWard._id, department: 'Water' } });
+  await request(`/api/authorities/${operationsTeam._id}`, { token: areaB.stateAdmin.token, method: 'DELETE', status: 404 });
+  await request(`/api/authorities/${operationsTeam._id}`, { token: areaA.stateAdmin.token, method: 'DELETE' });
+  await request(`/api/authorities/${operationsWard._id}`, { token: areaA.districtAdmin.token, method: 'DELETE' });
+  const draftArea = await createArea(areaA.districtAdmin.token, 'municipality', 'Unused local body', areaA.district._id);
+  const removeArea = (token, area, status = 200) => request(`/api/jurisdictions/${area._id}`, { method: 'DELETE', token, status });
+  await removeArea(areaB.districtAdmin.token, draftArea, 404);
+  await removeArea(areaA.districtAdmin.token, areaA.district, 403);
+  await removeArea(nationalToken, areaA.district, 409);
+  await removeArea(areaA.districtAdmin.token, areaA.municipality, 409);
+  await removeArea(areaA.districtAdmin.token, draftArea);
+  assert.equal(await Jurisdiction.exists({ _id: draftArea._id }), null);
 
   const resident = credentials('resident', 'test');
   const { token: citizen } = await request('/api/auth/register', { status: 201, body: { ...resident, name: 'Pilot resident' } });
@@ -144,6 +169,13 @@ test('two-district pilot goes from delegated setup through citizen verification 
   const staffAlert = (await request('/api/announcements', { token: areaA.localAdmin.token })).announcements.find(({ _id }) => _id === published._id);
   assert.deepEqual(staffAlert.emailStatus, { state: 'complete', accepted: 1, failed: 0 });
   const citizenAlert = (await request('/api/announcements', { token: citizen })).announcements.find(({ _id }) => _id === published._id);
+  const historical = await Announcement.create({ ...alertBody, createdBy: areaA.localAdmin.id,
+    authorityId: areaA.water._id, expiresAt: new Date(Date.now() - 60_000) });
+  for (const token of [citizen, areaA.localAdmin.token, nationalToken]) {
+    const { announcements } = await request('/api/announcements', { token });
+    assert.ok(announcements.some(({ _id }) => _id === published._id));
+    assert.ok(!announcements.some(({ _id }) => _id === historical.id));
+  }
   assert.equal(citizenAlert.emailStatus, undefined);
 
   const readPhoto = (name) => readFile(resolve(__dirname, '../../admin/src/assets/demo', name));
@@ -162,15 +194,125 @@ test('two-district pilot goes from delegated setup through citizen verification 
   }
 
   const report = (await request('/api/reports', { token: citizen, status: 201, body: await reportPhoto({
-    category: 'water', description: 'Water leaking beside the public footpath', lat: 19.05, lng: 73.05,
+    category: 'water', description: 'Water leaking beside the public footpath', address: 'Private report landmark', lat: 19.05, lng: 73.05,
   }) })).report;
   await request('/api/reports', { token: citizen, status: 400, body: photoForm({
     category: 'water', description: 'Missing on-site capture', lat: 19.05, lng: 73.05,
   }, before) });
   assert.deepEqual(report.reporterId, { name: 'Citizen' });
   assert.equal(report.isOwnReport, true);
-  assert.deepEqual((await request(`/api/reports/${report._id}`, { token: areaA.officer.token })).report.reporterId, { name: 'Citizen' });
-  assert.equal((await request(`/api/reports/${report._id}`, { token: nationalToken })).report.reporterId.email, resident.email);
+  const getTicket = (token, status = 200) => request(`/api/reports/${report._id}`, { token, status });
+  const designate = (token, staff, enabled, status = 200) => request(`/api/jurisdictions/staff/${staff.id}/official`, {
+    token, method: 'PATCH', body: { enabled }, status,
+  });
+  const expectedReporter = { name: 'Pilot resident', email: resident.email, phone: '' };
+  const reveal = (token, status = 200, purpose = 'clarify_report') => request(`/api/reports/${report._id}/reporter-contact`, {
+    token, status, body: { purpose },
+  });
+  assert.equal((await getTicket(nationalToken)).reporter, undefined);
+  await reveal(nationalToken, 400, 'unknown');
+  assert.deepEqual((await reveal(nationalToken)).reporter, expectedReporter);
+  assert.equal((await getTicket(citizen)).reporter, undefined);
+  assert.equal((await getTicket(areaA.officer.token)).reporter, undefined);
+  for (const supervisor of [areaA.localAdmin, areaA.districtAdmin, areaA.stateAdmin]) {
+    const payload = await getTicket(supervisor.token);
+    assert.equal(payload.report._id, report._id);
+    assert.deepEqual(payload.report.reporterId, { name: 'Citizen' });
+    assert.equal(Object.hasOwn(payload, 'reporter'), false);
+    assert.equal(payload.canViewReporterContact, true);
+    assert.deepEqual((await reveal(supervisor.token)).reporter, expectedReporter);
+  }
+  assert.equal(await ReporterAccessLog.countDocuments({ reportId: report._id }), 4);
+  await reveal(citizen, 403);
+  await reveal(areaA.officer.token, 403);
+  await reveal(areaB.districtAdmin.token, 404);
+  await designate(nationalToken, areaA.officer, true, 404);
+  await designate(nationalToken, { id: user.id }, true, 404);
+  const operational = await appoint(areaA.districtAdmin.token, 'operations', 'local-district', { jurisdictionId: areaA.district._id });
+  const allCategories = Object.keys(require('../src/utils/departments').CATEGORY_DEPARTMENT);
+  const categoryReports = await Report.insertMany(allCategories.map((category) => ({
+    category, description: `Category check: ${category}`, location: { type: 'Point', coordinates: [73.08, 19.08] },
+    municipalityId: areaA.municipality._id,
+  })));
+  for (const token of [nationalToken, areaA.stateAdmin.token, areaA.districtAdmin.token, areaA.localAdmin.token]) {
+    const { reports } = await request('/api/reports', { token });
+    assert.deepEqual([...new Set(reports.map(({ category }) => category))].sort(), [...allCategories].sort());
+  }
+  const categoryAccess = (token, id, reportCategories, status = 200) => request(`/api/jurisdictions/staff/${id}/report-categories`, {
+    token, method: 'PATCH', body: { reportCategories }, status,
+  });
+  await categoryAccess(areaB.districtAdmin.token, operational.id, ['water'], 404);
+  await categoryAccess(nationalToken, areaA.localAdmin.id, ['water'], 404);
+  await categoryAccess(operational.token, operational.id, ['water'], 403);
+  await categoryAccess(areaA.districtAdmin.token, operational.id, ['invalid'], 400);
+  await categoryAccess(areaA.districtAdmin.token, operational.id, ['water']);
+  await request('/api/reports', { token: operational.token, status: 401 });
+  const operationsAccount = credentials('operations', 'local-district');
+  const restricted = await login(operationsAccount);
+  await request('/api/reports/feed', { token: restricted, status: 403 });
+  await request('/api/reports/feed', { token: areaA.officer.token, status: 403 });
+  assert.ok((await request('/api/reports', { token: restricted })).reports.every(({ category }) => category === 'water'));
+  assert.deepEqual((await request('/api/reports?category=pothole', { token: restricted })).reports, []);
+  const blockedReport = categoryReports.find(({ category }) => category === 'pothole');
+  await request(`/api/reports/${blockedReport.id}`, { token: restricted, status: 403 });
+  await request(`/api/reports/${blockedReport.id}/status`, {
+    token: restricted, method: 'PATCH', body: { status: 'in_progress', note: 'Tried to edit outside category' }, status: 403,
+  });
+  const allowedReport = categoryReports.find(({ category }) => category === 'water');
+  await request(`/api/reports/${allowedReport.id}/status`, {
+    token: restricted, method: 'PATCH', body: { status: 'in_progress', note: 'Water crew is investigating' },
+  });
+  await categoryAccess(areaA.districtAdmin.token, operational.id, []);
+  assert.deepEqual((await request('/api/reports', { token: await login(operationsAccount) })).reports, []);
+  await categoryAccess(areaA.districtAdmin.token, operational.id, null);
+  operational.token = await login(operationsAccount);
+  await Report.deleteMany({ _id: { $in: categoryReports.map(({ _id }) => _id) } });
+  assert.equal((await getTicket(operational.token)).canViewReporterContact, undefined);
+  await reveal(operational.token, 403);
+  await request('/api/jurisdictions', { token: operational.token, status: 403 });
+  await request('/api/jurisdictions/staff', { token: areaA.districtAdmin.token, status: 403,
+    body: { ...credentials('invalid', 'appointment'), jurisdictionId: areaA.municipality._id, official: true } });
+  await designate(areaA.districtAdmin.token, operational, true, 403);
+  await designate(nationalToken, operational, true);
+  await getTicket(operational.token, 401);
+  const officialToken = await login(credentials('operations', 'local-district'));
+  assert.deepEqual((await reveal(officialToken)).reporter, expectedReporter);
+  await designate(nationalToken, operational, false);
+  await getTicket(officialToken, 401);
+  const removed = (token, staff, status = 200) => request(`/api/jurisdictions/staff/${staff.id}`, { method: 'DELETE', token, status });
+  await removed(areaB.districtAdmin.token, operational, 404);
+  await removed(areaA.stateAdmin.token, areaA.districtAdmin, 404);
+  await removed(areaA.districtAdmin.token, operational);
+  assert.equal(await User.exists({ _id: operational.id }), null);
+  await getTicket(areaB.districtAdmin.token, 403);
+  assert.doesNotMatch(JSON.stringify(await request('/api/reports', { token: nationalToken })), /Pilot resident/);
+  const spareOfficer = await appoint(areaA.districtAdmin.token, 'officer', 'spare', { authorityId: areaA.ward._id });
+  const changeTeam = (token, authorityId, status = 200) => request(`/api/jurisdictions/staff/${spareOfficer.id}/team`, {
+    token, method: 'PATCH', body: { authorityId }, status,
+  });
+  await changeTeam(areaA.districtAdmin.token, areaB.water._id, 403);
+  await changeTeam(areaB.districtAdmin.token, areaB.water._id, 404);
+  await changeTeam(spareOfficer.token, areaA.water._id, 403);
+  const movedOfficer = (await changeTeam(areaA.localAdmin.token, areaA.water._id)).user;
+  assert.equal(movedOfficer.authorityId._id, areaA.water._id);
+  await request('/api/reports', { token: spareOfficer.token, status: 401 });
+  await request(`/api/jurisdictions/staff/${spareOfficer.id}`, { token: areaA.localAdmin.token, method: 'PATCH', body: { isSuspended: true } });
+  const separateAccount = await login(credentials('out-of-area', 'test'));
+  const privateFields = ['description', 'address', 'location', 'photoUrl', 'resolvedPhotoUrl', 'authorityId', 'statusHistory'];
+  const reportRooms = liveEvents.filter(({ event, payload }) => event === 'report:new' && String(payload._id) === report._id)
+    .map(({ room }) => room);
+  for (const area of [areaA.state, areaA.district, areaA.municipality]) assert.ok(reportRooms.includes(`admins:area:${area._id}`));
+  for (const area of [areaB.state, areaB.district, areaB.municipality]) assert.ok(!reportRooms.includes(`admins:area:${area._id}`));
+  for (const payload of [
+    (await request(`/api/reports/${report._id}`, { token: separateAccount })).report,
+    (await request('/api/reports/feed', { token: citizen })).reports[0],
+    ...liveEvents.filter(({ event, payload }) => event === 'report:new' && String(payload._id) === report._id).map(({ payload }) => payload),
+  ]) {
+    for (const field of privateFields) assert.equal(payload[field], undefined);
+  }
+  assert.deepEqual((await request('/api/reports/feed?q=Private%20report%20landmark', { token: separateAccount })).reports, []);
+  assert.deepEqual((await request('/api/reports/nearby?lat=19.05&lng=73.05&radius=100', { token: separateAccount })).reports, []);
+  assert.equal((await request('/api/reports/nearby?lat=19.05&lng=73.05&radius=100', { token: citizen })).reports[0].address, 'Private report landmark');
   assert.equal(report.authorityId._id, areaA.water._id);
   assert.equal(report.status, 'assigned');
   const repairEvidence = (token, query = '') => request(`/api/reports/repair-evidence${query}`, { token });
@@ -187,6 +329,10 @@ test('two-district pilot goes from delegated setup through citizen verification 
   assert.deepEqual((await request('/api/reports', { token: areaB.districtAdmin.token })).reports, []);
   await request(`/api/reports/${report._id}`, { token: areaB.officer.token, status: 403 });
   await request(`/api/reports/${report._id}/manage`, { token: areaA.districtAdmin.token, method: 'PATCH', body: { authorityId: areaB.water._id }, status: 403 });
+  await request(`/api/reports/${report._id}/manage`, { token: areaA.officer.token, method: 'PATCH', body: { priority: 'high' }, status: 403 });
+  await request(`/api/reports/${report._id}`, { token: areaA.officer.token, method: 'DELETE', status: 403 });
+  await request(`/api/reports/${report._id}/flags`, { token: areaA.officer.token, method: 'DELETE', status: 403 });
+  await request(`/api/reports/${report._id}/status`, { token: areaA.officer.token, method: 'PATCH', body: { status: 'rejected', note: 'Reject report' }, status: 403 });
   await request(`/api/reports/${report._id}/status`, { token: areaA.officer.token, method: 'PATCH', body: { status: 'in_progress', note: 'Repair crew started work.' } });
   await request(`/api/reports/${report._id}/status`, { token: areaA.officer.token, method: 'PATCH', status: 400, body: { status: 'resolved', note: 'Repair is complete.' } });
   await request(`/api/reports/${report._id}/status`, { token: areaA.officer.token, method: 'PATCH', body: photoForm({ status: 'resolved', note: 'Repair is complete.' }, after) });
@@ -302,17 +448,17 @@ test('two-district pilot goes from delegated setup through citizen verification 
   assert.deepEqual((await request('/api/reports?attention=true', { token: areaB.districtAdmin.token })).reports, []);
 
   const city = await createArea(areaB.districtAdmin.token, 'municipality', 'Local body C', areaB.district._id);
-  const cityAdmin = await appoint(areaB.districtAdmin.token, 'local', 'C', { jurisdictionId: city._id });
+  const cityAdmin = await appoint(nationalToken, 'local', 'C', { jurisdictionId: city._id, official: true });
   assert.deepEqual((await request('/api/authorities', { token: cityAdmin.token })).authorities, []);
   const chooseLocation = (id, reference, status = 200, token = nationalToken) => request(`/api/jurisdictions/${id}/city-location`, {
     token, method: 'PATCH', status, body: { reference },
   });
-  await request('/api/jurisdictions/city-locations?q=Local', { token: cityAdmin.token, status: 403 });
+  await request('/api/jurisdictions/city-locations?q=Local', { token: cityAdmin.token });
   assert.deepEqual((await request('/api/jurisdictions/city-locations?q=Local', { token: nationalToken })).results.map(({ id }) => id), ['N9100', 'N9101']);
-  await chooseLocation(city._id, 'N9100', 403, cityAdmin.token);
+  await chooseLocation(areaA.municipality._id, 'N9100', 404, cityAdmin.token);
   await chooseLocation(areaA.municipality._id, 'N9100', 422);
   await chooseLocation(city._id, 'N9900', 404);
-  assert.equal((await chooseLocation(city._id, 'N9100')).area.locationLabel, townC.display_name);
+  assert.equal((await chooseLocation(city._id, 'N9100', 200, cityAdmin.token)).area.locationLabel, townC.display_name);
   await chooseLocation(areaB.municipality._id, 'N9100', 409);
   await chooseLocation(areaB.municipality._id, 'N9101');
 
@@ -372,7 +518,7 @@ test('two-district pilot goes from delegated setup through citizen verification 
     const { results } = await request(`${catalogRoute}?q=body`, { token: staff.token });
     assert.deepEqual(results, [{ id: '1001', label: 'Local body C, District B, Gujarat' }]);
   }
-  await request(catalogRoute, { token: cityAdmin.token, status: 403 });
+  await request(catalogRoute, { token: cityAdmin.token });
   await request(catalogRoute, { token: areaA.stateAdmin.token, status: 404 });
   await request(catalogRoute, { token: areaA.districtAdmin.token, status: 404 });
   await request(`${catalogRoute}/1002`, { token: nationalToken, status: 404 });
@@ -381,7 +527,7 @@ test('two-district pilot goes from delegated setup through citizen verification 
   const confirmBoundary = (token, status, overrides = {}, code = '1001') => request(`${catalogRoute}/${code}`, {
     token, status, method: 'PATCH', body: { release: preview.release, reviewed: true, currentCoverageRef: null, ...overrides },
   });
-  await confirmBoundary(cityAdmin.token, 403);
+  await confirmBoundary(cityAdmin.token, 400, { reviewed: false });
   await confirmBoundary(areaA.stateAdmin.token, 404);
   await confirmBoundary(areaB.districtAdmin.token, 404, {}, '1002');
   await confirmBoundary(areaB.districtAdmin.token, 400, { reviewed: false });
@@ -394,12 +540,53 @@ test('two-district pilot goes from delegated setup through citizen verification 
   assert.equal(savedCoverage.coverageConfirmedBy.toString(), areaB.districtAdmin.id);
   assert.ok(savedCoverage.coverageConfirmedAt instanceof Date);
 
+  const legacyLocation = { type: 'Point', coordinates: [74.497, 19.35] };
+  const legacyFields = { category: 'vandalism', description: 'Existing report submitted before city setup' };
+  const [legacy, existingAssignment, outside, ambiguous] = await Report.create([
+    { ...legacyFields, status: 'resolved', location: legacyLocation, resolvedPhotoUrl: 'https://example.invalid/old-proof.webp' },
+    { ...legacyFields, authorityId: areaA.water._id, location: legacyLocation },
+    { ...legacyFields, location: { type: 'Point', coordinates: [74.4, 19.35] } },
+    { ...legacyFields, location: { type: 'Point', coordinates: [74.509, 19.35] } },
+  ]);
+  await Jurisdiction.updateOne({ _id: areaA.municipality._id }, { $set: { coverageBoundary: { type: 'Polygon',
+    coordinates: [[[74.507, 19.34], [74.52, 19.34], [74.52, 19.36], [74.507, 19.36], [74.507, 19.34]]],
+  } } });
+  const legacyId = String(legacy._id);
+  const matchRoute = `/api/jurisdictions/${city._id}/reconcile-reports`;
+  const match = (token, status = 200, coverageRef = activation.area.coverageRef) => request(matchRoute, { token, status, body: { coverageRef } });
+  await request(`/api/reports/${legacyId}`, { token: areaB.stateAdmin.token, status: 403 });
+  await match(areaA.stateAdmin.token, 404);
+  await match(areaB.officer.token, 403);
+  await match(areaB.stateAdmin.token, 409, 'outdated-coverage');
+  assert.deepEqual(await match(areaB.stateAdmin.token), { matched: 1, next: null });
+  assert.deepEqual(await match(cityAdmin.token), { matched: 0, next: null });
+  for (const staff of [cityAdmin, areaB.districtAdmin, areaB.stateAdmin]) {
+    const { reports } = await request('/api/reports', { token: staff.token });
+    assert.ok(reports.some(({ _id }) => _id === legacyId));
+    assert.equal((await request(`/api/reports/${legacyId}`, { token: staff.token })).report.status, 'resolved');
+  }
+  await request(`/api/reports/${legacyId}`, { token: areaA.stateAdmin.token, status: 403 });
+  const restoredLegacy = await Report.findById(legacyId).lean();
+  assert.equal(restoredLegacy.resolvedPhotoUrl, legacy.resolvedPhotoUrl);
+  assert.equal(restoredLegacy.updatedAt.getTime(), legacy.updatedAt.getTime());
+  assert.equal(String((await Report.findById(existingAssignment._id)).authorityId), areaA.water._id);
+  assert.equal((await Report.findById(outside._id)).municipalityId, null);
+  assert.equal((await Report.findById(ambiguous._id)).municipalityId, null);
+
   const catalogReport = await submitCityReport(74.5);
   assert.equal(reverseRequests, reverseBeforeCatalogCoverage, 'Confirmed coverage routes without consulting the map provider');
   for (const staff of [cityAdmin, areaB.districtAdmin, areaB.stateAdmin]) {
     assert.equal((await request(`/api/reports/${catalogReport._id}`, { token: staff.token })).report.municipalityId.name, city.name);
   }
   await request(`/api/reports/${catalogReport._id}`, { token: areaA.stateAdmin.token, status: 403 });
+  const clearRouting = (token, kind, reference, status = 200) => request(`/api/jurisdictions/${city._id}/${kind}`, {
+    token, method: 'DELETE', status, body: { reference },
+  });
+  await clearRouting(areaA.stateAdmin.token, 'city-coverage', activation.area.coverageRef, 404);
+  await clearRouting(areaB.stateAdmin.token, 'city-coverage', 'outdated-boundary', 409);
+  assert.equal((await clearRouting(areaB.stateAdmin.token, 'city-coverage', activation.area.coverageRef)).area.coverageRef, undefined);
+  assert.equal((await clearRouting(cityAdmin.token, 'city-location', 'N9100')).area.locationRef, undefined);
+  assert.equal((await request(`/api/reports/${legacyId}`, { token: areaB.stateAdmin.token })).report.municipalityId.name, city.name);
 
   const contactCredentials = credentials('ward-contact', 'A');
   const contact = await User.create({ ...contactCredentials, name: 'Ward contact', role: 'citizen', isEmailVerified: true });
@@ -439,9 +626,12 @@ test('two-district pilot goes from delegated setup through citizen verification 
     const notifications = (await request('/api/notifications', { token: citizen })).notifications;
     const wardNotice = await Notification.findOne({ userId: contact._id, reportId: voice._id, type: 'corporator_report' }).lean();
     const officerNotice = await Notification.findOne({ userId: areaA.officer.id, reportId: voice._id, type: 'ward_new_report' }).lean();
-    if (notifications.some(({ title, reportId }) => title.startsWith('Report Resolved:') && reportId === report._id) && wardNotice && officerNotice) {
-      assert.equal(wardNotice.message, 'water reported near 19.06000, 73.05000.');
+    if (notifications.some(({ title, reportId }) => title === 'Report Resolved' && reportId === report._id) && wardNotice && officerNotice) {
+      assert.equal(wardNotice.message, 'A civic report was received in your assigned ward.');
       assert.equal(wardNotice.link, '');
+      const contactNotice = (await request('/api/notifications', { token: contactToken })).notifications.find(({ type }) => type === 'corporator_report');
+      assert.equal(contactNotice.reportId, undefined);
+      assert.doesNotMatch(JSON.stringify(contactNotice), /19\.06|73\.05|Private voice/);
       assert(await Notification.exists({ userId: areaA.officer.id, reportId: report._id, type: 'officer_appreciation' }));
       return;
     }

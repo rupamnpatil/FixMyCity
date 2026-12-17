@@ -93,6 +93,7 @@
 }
 @media (min-width: 1280px) { .atlas-command { grid-template-columns: 226px minmax(0, 1fr); } }
 .atlas-rail-context { display: flex; align-items: center; gap: .65rem; border: 1px solid #3a564f; background: #203d37; }
+.atlas-citizen-rail .atlas-rail-context { border-color: #c8dcd1; background: #e4f0e9; color: #163d32; }
 .atlas-skip-link {
   position: fixed;
   z-index: 10000;
@@ -246,7 +247,7 @@
   .admin-evidence-checkbox { min-height: 36px; }
   .admin-evidence-metric { min-height: 64px; }
   .admin-staff-row { grid-template-columns: auto minmax(0, 1fr); }
-  .admin-staff-row > button { grid-column: 2; }
+  .admin-staff-actions { grid-column: 2; }
   .admin-evidence-metric { padding: .75rem; }
   .admin-evidence-metric .admin-row-icon { display: none; }
 }

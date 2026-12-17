@@ -2,9 +2,11 @@ const Authority = require('../models/Authority');
 const Jurisdiction = require('../models/Jurisdiction');
 
 const isNationalAdmin = (user) => user?.role === 'admin' && !user.authorityId && !user.jurisdictionId;
+const canSupervise = (req) => isNationalAdmin(req.user) || Boolean(req.staffScope && req.user.isAreaOfficial === true);
+const reportCategoryAccess = (user) => user?.role !== 'citizen' && !isNationalAdmin(user) &&
+  user?.isAreaOfficial !== true && Array.isArray(user?.reportCategories) ? user.reportCategories : null;
 const inJurisdiction = (scope, area) => Boolean(area && (!scope || String(scope._id) === String(area._id)
   || area.ancestorIds.some((id) => String(id) === String(scope._id))));
-const canAppoint = (scope, area) => inJurisdiction(scope, area) && (!scope || String(scope._id) !== String(area._id));
 const jurisdictionFilter = (scope) => scope ? { $or: [{ _id: scope._id }, { ancestorIds: scope._id }] } : {};
 
 async function wardFilter(scope) {
@@ -34,4 +36,4 @@ async function scopedReportFilter(req) {
   return teamIds ? { $or: [{ authorityId: { $in: teamIds } }, { authorityId: null, municipalityId: (await scopedWards(req)).municipalityId }] } : null;
 }
 
-module.exports = { isNationalAdmin, inJurisdiction, canAppoint, jurisdictionFilter, scopedWards, scopedTeamIds, scopedReportFilter };
+module.exports = { isNationalAdmin, canSupervise, reportCategoryAccess, inJurisdiction, jurisdictionFilter, scopedWards, scopedTeamIds, scopedReportFilter };

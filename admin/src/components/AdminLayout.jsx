@@ -23,19 +23,20 @@ export default function AdminLayout() {
   const main = useRef(null);
   const isWardOfficer = Boolean(user?.authorityId);
   const delegated = Boolean(user?.jurisdictionId);
+  const supervisor = user?.isAreaOfficial === true || (!isWardOfficer && !delegated && user?.role === 'admin');
   const scope = user?.jurisdiction?.name || (delegated ? t('areas.assigned') : isWardOfficer ? user.authorityId?.name || t('staff.ward') : t('staff.citywide'));
   const reports = [
     operationsLink,
     { to: '/admin/analytics', label: 'nav.analytics', icon: BarChart3 },
-    ...(!demoMode && !isWardOfficer ? [{ to: '/admin/repair-evidence', label: 'repairEvidence.title', icon: ClipboardCheck }] : []),
+    ...(!demoMode && supervisor ? [{ to: '/admin/repair-evidence', label: 'repairEvidence.title', icon: ClipboardCheck }] : []),
   ];
   const community = [
     { to: '/admin/announcements', label: 'nav.alerts', icon: Megaphone },
     ...(!delegated ? [{ to: '/admin/leaderboard', label: 'nav.rankings', icon: Trophy }] : []),
   ];
   const administration = [];
-  if (!demoMode && !isWardOfficer) administration.push({ to: '/admin/areas', label: 'areas.areaNav', icon: Users });
-  if (!demoMode && user?.jurisdiction?.type === 'municipality') administration.push({ to: '/admin/wards', label: 'areas.wardNav', icon: MapPin });
+  if (!demoMode && supervisor) administration.push({ to: '/admin/areas', label: 'areas.areaNav', icon: Users });
+  if (!demoMode && user?.isAreaOfficial) administration.push({ to: '/admin/wards', label: 'areas.wardNav', icon: MapPin });
   if (!isWardOfficer && !delegated) administration.push({ to: '/admin/super', label: 'nav.superAdmin', icon: ShieldCheck });
   const navGroups = [
     { name: 'staff.navReports', items: reports },

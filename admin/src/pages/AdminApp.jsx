@@ -57,14 +57,15 @@ function SuperAdminHome() {
 export default function AdminApp() {
   const { user } = useAuth();
   const { t } = useLanguage();
+  const supervisor = user?.isAreaOfficial === true || (user?.role === 'admin' && !user.authorityId && !user.jurisdictionId);
   return (
     <Routes>
       <Route element={<AdminLayout key={user?.id || user?._id} />}>
         <Route index element={<DashboardPage />} />
         <Route path="announcements" element={<AnnouncementsPage />} />
-        {!demoMode && !user?.authorityId && <Route path="areas" element={<Suspense fallback={<p className="p-5">Loading areas…</p>}><AreaStaffPage /></Suspense>} />}
-        {!demoMode && !user?.authorityId && <Route path="repair-evidence" element={<Suspense fallback={<p role="status" className="p-5">{t('repairEvidence.loading')}</p>}><RepairEvidencePage /></Suspense>} />}
-        {!demoMode && user?.jurisdiction?.type === 'municipality' && <Route path="wards" element={<AuthoritiesPage />} />}
+        {!demoMode && supervisor && <Route path="areas" element={<Suspense fallback={<p className="p-5">Loading areas…</p>}><AreaStaffPage /></Suspense>} />}
+        {!demoMode && supervisor && <Route path="repair-evidence" element={<Suspense fallback={<p role="status" className="p-5">{t('repairEvidence.loading')}</p>}><RepairEvidencePage /></Suspense>} />}
+        {!demoMode && user?.isAreaOfficial && <Route path="wards" element={<AuthoritiesPage />} />}
         <Route element={<SuperAdminAccess />}>
           <Route path="super" element={<SuperAdminHome />} />
           <Route path="super/authorities" element={<AuthoritiesPage />} />

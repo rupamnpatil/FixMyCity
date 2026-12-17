@@ -3,7 +3,7 @@ const Authority = require('../models/Authority');
 const Report = require('../models/Report');
 const User = require('../models/User');
 const { resolveAuthorityForLocation } = require('../services/routingService');
-const { isNationalAdmin, scopedTeamIds, scopedWards } = require('../services/staffScope');
+const { canSupervise, jurisdictionFilter, scopedTeamIds, scopedWards } = require('../services/staffScope');
 const Jurisdiction = require('../models/Jurisdiction');
 
 async function wardName(label, localBody) {
@@ -73,7 +73,7 @@ function normalizePolygonCoordinates(coordinates, bounds) {
 }
 
 exports.createAuthority = async (req, res) => {
-  const { name, department, coordinates, bounds, wardId } = req.body;
+  const { name, department, coordinates, bounds, wardId, municipalityId } = req.body;
   if (!DEPARTMENTS.includes(department)) {
     return res.status(400).json({ success: false, message: 'Invalid department.' });
   }
@@ -81,7 +81,8 @@ exports.createAuthority = async (req, res) => {
     if (typeof wardId !== 'string' || !mongoose.isObjectIdOrHexString(wardId) || coordinates !== undefined || bounds !== undefined) {
       return res.status(400).json({ success: false, message: 'Choose a ward. Department teams use its existing boundary.' });
     }
-    const ward = await Authority.findOne({ _id: wardId, wardId: null, ...(req.staffScope ? { municipalityId: req.staffScope._id } : {}) }).lean();
+    const scope = req.staffScope ? await scopedWards(req) : {};
+    const ward = await Authority.findOne({ _id: wardId, wardId: null, ...scope }).lean();
     if (!ward) return res.status(404).json({ success: false, message: 'Ward not found.' });
     if (ward.department === department) return res.status(409).json({ success: false, message: 'This ward already has that department.' });
     try {
@@ -101,11 +102,20 @@ exports.createAuthority = async (req, res) => {
     return res.status(400).json({ success: false, message: normalized.error });
   }
 
+  const localBodyId = municipalityId ?? (req.staffScope?.type === 'municipality' ? req.staffScope._id : null);
+  let localBody;
+  if (req.staffScope || localBodyId != null) {
+    if (!mongoose.isObjectIdOrHexString(localBodyId)) {
+      return res.status(400).json({ success: false, message: 'Choose a city for this ward.' });
+    }
+    localBody = await Jurisdiction.findOne({ ...jurisdictionFilter(req.staffScope), _id: localBodyId, type: 'municipality' }).lean();
+    if (!localBody) return res.status(404).json({ success: false, message: 'City not found in your assigned area.' });
+  }
   const wardLabel = name.trim();
   const authority = await Authority.create({
-    name: req.staffScope ? await wardName(wardLabel, req.staffScope) : wardLabel,
+    name: localBody ? await wardName(wardLabel, localBody) : wardLabel,
     department,
-    ...(req.staffScope ? { wardLabel, municipalityId: req.staffScope._id } : {}),
+    ...(localBody ? { wardLabel, municipalityId: localBody._id } : {}),
     boundary: { type: 'Polygon', coordinates: normalized.coordinates },
   });
 
@@ -113,7 +123,7 @@ exports.createAuthority = async (req, res) => {
 };
 
 exports.getAllAuthorities = async (req, res) => {
-  const isSuperAdmin = isNationalAdmin(req.user) || Boolean(req.staffScope);
+  const isSuperAdmin = canSupervise(req);
   const teams = await scopedTeamIds(req);
   const reportScope = teams ? { $in: teams } : { $ne: null };
   const [authorities, counts, staffing] = await Promise.all([
@@ -149,7 +159,7 @@ exports.updateAuthority = async (req, res) => {
     return res.status(400).json({ success: false, message: 'Invalid authority ID.' });
   }
 
-  const authority = req.staffScope ? await Authority.findOne({ _id: id, municipalityId: req.staffScope._id }) : await Authority.findById(id);
+  const authority = req.staffScope ? await Authority.findOne({ _id: id, ...await scopedWards(req) }) : await Authority.findById(id);
   if (!authority) {
     return res.status(404).json({ success: false, message: 'Municipal zone not found.' });
   }
@@ -165,7 +175,7 @@ exports.updateAuthority = async (req, res) => {
     }
     const label = name.trim();
     if (authority.municipalityId && label !== (authority.wardLabel || authority.name)) {
-      const localBody = req.staffScope || await Jurisdiction.findById(authority.municipalityId).lean();
+      const localBody = await Jurisdiction.findById(authority.municipalityId).lean();
       if (!localBody) return res.status(409).json({ success: false, message: 'The ward’s local body is unavailable.' });
       authority.wardLabel = label;
       authority.name = await wardName(label, localBody);
@@ -200,6 +210,9 @@ exports.deleteAuthority = async (req, res) => {
   const { id } = req.params;
   if (!mongoose.Types.ObjectId.isValid(id)) {
     return res.status(400).json({ success: false, message: 'Invalid authority ID.' });
+  }
+  if (req.staffScope && !(await scopedTeamIds(req)).some((team) => String(team) === id.toLowerCase())) {
+    return res.status(404).json({ success: false, message: 'Municipal zone not found.' });
   }
 
   if (await User.exists({ authorityId: id })) {
@@ -237,7 +250,7 @@ exports.locateAuthority = async (req, res) => {
       !Number.isFinite(x) || Math.abs(x) > 180 || !Number.isFinite(y) || Math.abs(y) > 90) {
     return res.status(400).json({ success: false, message: 'Enter valid longitude and latitude.' });
   }
-  const isSuperAdmin = isNationalAdmin(req.user) || Boolean(req.staffScope);
+  const isSuperAdmin = canSupervise(req);
   const result = await resolveAuthorityForLocation(x, y, typeof category === 'string' ? category : null, { includeMatchingWards: isSuperAdmin });
   let { authority, department, reason, matchingWards, cityName } = result;
   if (req.staffScope) {

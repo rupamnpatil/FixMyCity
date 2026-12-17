@@ -19,6 +19,8 @@ const STATUSES = ['submitted', 'assigned', 'in_progress', 'resolved', 'rejected'
 
 export default function AdminMobileScreen({ navigation }) {
   const { user, logout } = useAuth();
+  const isAreaSupervisor = user?.isAreaOfficial === true || (user?.role === 'admin' && !user.authorityId && !user.jurisdictionId);
+  const availableStatuses = isAreaSupervisor ? STATUSES : STATUSES.filter((status) => status !== 'submitted' && status !== 'rejected');
   const [reports, setReports] = useState([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -39,8 +41,7 @@ export default function AdminMobileScreen({ navigation }) {
   useFocusEffect(useCallback(() => { fetchReports(); }, []));
 
   useSocket({
-    onReportNew: (r) =>
-      setReports((prev) => (prev.some((x) => x._id === r._id) ? prev : [r, ...prev])),
+    onReportNew: fetchReports,
     onReportUpdated: fetchReports,
     onReportDeleted: ({ id }) =>
       setReports((prev) => prev.filter((r) => r._id !== id)),
@@ -206,7 +207,7 @@ export default function AdminMobileScreen({ navigation }) {
               </Text>}
 
               <View style={styles.actions}>
-                {STATUSES.filter((s) => s !== item.status).map((s) => (
+                {availableStatuses.filter((s) => s !== item.status).map((s) => (
                   <TouchableOpacity
                     key={s}
                     style={[styles.actionBtn, { borderColor: STATUS_COLORS[s] }]}
@@ -217,12 +218,12 @@ export default function AdminMobileScreen({ navigation }) {
                     </Text>
                   </TouchableOpacity>
                 ))}
-                <TouchableOpacity
+                {isAreaSupervisor && <TouchableOpacity
                   style={[styles.actionBtn, { borderColor: COLORS.danger, marginLeft: 'auto' }]}
                   onPress={() => deleteReport(item)}
                 >
                   <Text style={[styles.actionText, { color: COLORS.danger }]}>Delete</Text>
-                </TouchableOpacity>
+                </TouchableOpacity>}
               </View>
             </View>
           </View>

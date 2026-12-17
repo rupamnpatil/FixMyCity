@@ -3,11 +3,8 @@ import { Link } from 'react-router-dom';
 import { motion, useReducedMotion } from 'framer-motion';
 import {
   ThumbsUp,
-  MapPin,
   Plus,
   ShieldAlert,
-  ShieldCheck,
-  Clock,
   RefreshCw,
   ListFilter,
   RotateCcw,
@@ -17,7 +14,6 @@ import useSocket from '../hooks/useSocket';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { useToast } from '../context/ToastContext';
-import { getTicketAge } from '../utils/timeAgo';
 import StatusBadge from '../components/StatusBadge';
 import SearchField from '../components/SearchField';
 import {
@@ -34,7 +30,8 @@ export default function CitizenFeedPage() {
   const [reports, setReports] = useState([]);
   const [loading, setLoading] = useState(true);
   const [sort, setSort] = useState('recent');
-  const [filter, setFilter] = useState('all');
+  const [status, setStatus] = useState('');
+  const [category, setCategory] = useState('');
   const [search, setSearch] = useState('');
   const [settledSearch, setSettledSearch] = useState('');
   const [loadError, setLoadError] = useState(false);
@@ -56,8 +53,7 @@ export default function CitizenFeedPage() {
     try {
       setLoading(true);
       setLoadError(false);
-      const params = { sort, limit: 60, q: settledSearch || undefined };
-      if (filter !== 'all') params[CATEGORIES.some(({ id }) => id === filter) ? 'category' : 'status'] = filter;
+      const params = { sort, limit: 60, q: settledSearch || undefined, status: status || undefined, category: category || undefined };
       const res = await client.get('/reports/feed', { params, signal: controller.signal });
       if (controller.signal.aborted) return;
       if (!Array.isArray(res.data?.reports)) throw new Error('Missing civic feed data');
@@ -67,7 +63,7 @@ export default function CitizenFeedPage() {
     } finally {
       if (!controller.signal.aborted) setLoading(false);
     }
-  }, [filter, settledSearch, sort]);
+  }, [category, status, settledSearch, sort]);
 
   useEffect(() => {
     void fetchFeed();
@@ -106,9 +102,10 @@ export default function CitizenFeedPage() {
   };
 
   const isLoading = loading || search.trim() !== settledSearch;
-  const hasFilters = filter !== 'all' || Boolean(search.trim());
+  const hasFilters = Boolean(status || category || search.trim());
   const clearFilters = () => {
-    setFilter('all');
+    setStatus('');
+    setCategory('');
     setSearch('');
     setSettledSearch('');
   };
@@ -145,9 +142,9 @@ export default function CitizenFeedPage() {
           <Link to="/app/report" className="civic-button civic-button--primary">
             <Plus size={18} aria-hidden="true" /> {t('feed.reportCta')}
           </Link>
-          <button type="button" onClick={fetchFeed} className="civic-icon-button size-11" title="Refresh" aria-label={t('citizenUI.refreshFeed')}>
+          {!loadError && <button type="button" onClick={fetchFeed} disabled={loading} className="civic-icon-button size-11" title={t('citizenUI.refreshFeed')} aria-label={t('citizenUI.refreshFeed')}>
             <RefreshCw className={loading ? 'size-4 motion-safe:animate-spin' : 'size-4'} aria-hidden="true" />
-          </button>
+          </button>}
         </div>
       </header>
 
@@ -155,16 +152,16 @@ export default function CitizenFeedPage() {
         <SearchField label={t('feed.search')} value={search} onChange={setSearch} onSubmit={() => setSettledSearch(search.trim())} />
         <div className="atlas-feed-filters flex min-w-0 flex-wrap items-center gap-2">
           <div role="group" aria-label={t('feed.statusFilter')} className="atlas-feed-status atlas-segmented justify-self-start">
-            {['all', 'submitted', 'in_progress', 'resolved'].map((status) => (
-              <button key={status} type="button" onClick={() => setFilter(status)} aria-pressed={filter === status}>
-                {status === 'all' ? t('feed.all') : getStatusLabel(status)}
+            {['', 'submitted', 'in_progress', 'resolved'].map((option) => (
+              <button key={option} type="button" onClick={() => setStatus(option)} aria-pressed={status === option}>
+                {option ? getStatusLabel(option) : t('feed.all')}
               </button>
             ))}
           </div>
           <select
             aria-label={t('reportForm.categoryLabel')}
-            value={CATEGORIES.some(({ id }) => id === filter) ? filter : ''}
-            onChange={(e) => setFilter(e.target.value || 'all')}
+            value={category}
+            onChange={(e) => setCategory(e.target.value)}
             className="atlas-feed-input min-h-10 min-w-0 max-w-full rounded-[10px] border px-2.5 text-sm font-semibold"
           >
             <option value="">{t('feed.allCategories')}</option>
@@ -222,59 +219,17 @@ export default function CitizenFeedPage() {
                 transition={{ duration: reducedMotion ? 0 : .2, delay: reducedMotion ? 0 : Math.min(index, 4) * .032 }}
                 className="civic-panel civic-panel--interactive flex flex-col overflow-hidden"
               >
-                <Link to={`/app/ticket/${item._id}`} aria-label={item.description} className="group relative block h-44 overflow-hidden bg-slate-100 focus-visible:-outline-offset-2 sm:h-48">
-                  <img
-                    src={item.photoUrl}
-                    alt={item.category}
-                    className="w-full h-full object-cover motion-safe:transition-transform motion-safe:duration-300 motion-safe:group-hover:scale-[1.035]"
-                    loading="lazy"
-                  />
-                  <span className="absolute left-3 top-3">
-                    <StatusBadge status={item.status} />
-                  </span>
-                  {item.resolvedPhotoUrl && (
-                    <span className="absolute bottom-2.5 right-2.5 bg-emerald-600 text-white text-[10px] font-extrabold px-2 py-0.5 rounded-md shadow">
-                      After Photo Ready
-                    </span>
-                  )}
-                </Link>
-
                 <div className="p-4 flex-1 flex flex-col justify-between gap-3">
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="atlas-eyebrow text-xs font-extrabold">
-                        {CATEGORY_EMOJI[item.category] || '📌'} {getCategoryLabel(item.category)}
-                      </span>
-                      {item.authorityId?.name && (
-                        <span className="atlas-muted max-w-[140px] truncate text-[11px] font-semibold">
-                          {item.authorityId.name}
-                        </span>
-                      )}
-                    </div>
-
-                    <Link to={`/app/ticket/${item._id}`} className="line-clamp-2 text-base font-semibold leading-snug text-slate-800 hover:text-blue-800 hover:underline">{item.description}</Link>
-
-                    {item.address && (
-                      <p className="atlas-muted flex items-center gap-1 truncate text-xs">
-                        <MapPin className="w-3 h-3 shrink-0 text-[#0F766E]" />
-                        <span className="truncate">{item.address}</span>
-                      </p>
-                    )}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <Link to={`/app/ticket/${item._id}`} className="text-base font-semibold text-slate-800 hover:underline">
+                      <span aria-hidden="true">{CATEGORY_EMOJI[item.category] || '📌'} </span>
+                      {getCategoryLabel(item.category)}
+                    </Link>
+                    <StatusBadge status={item.status} />
                   </div>
 
                   <div className="pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <p className="text-[11px] font-bold text-slate-800 flex items-center gap-1 truncate">
-                        <span>{item.reporterId?.name || 'Citizen'}</span>
-                        {(item.reporterId?.isEmailVerified || item.reporterId?.isPhoneVerified) && (
-                          <ShieldCheck className="w-3 h-3 text-emerald-600 shrink-0" />
-                        )}
-                      </p>
-                      <p className="atlas-muted flex items-center gap-1 text-[11px]">
-                        <Clock className="size-3" />
-                        {getTicketAge(item.createdAt, item.status, t).label}
-                      </p>
-                    </div>
+                    <span className="text-xs font-semibold text-slate-600">{t(isOwn(item) ? 'nav.myReports' : 'reportDetails.privateSummary')}</span>
 
                     <motion.button
                       type="button"

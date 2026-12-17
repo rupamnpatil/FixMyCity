@@ -65,7 +65,7 @@ export default function ProfileScreen({ navigation }) {
         <Text style={styles.logoutText}>Sign Out</Text>
       </TouchableOpacity>
 
-      <Text style={styles.version}>Reality Check · v1.0.0</Text>
+      <Text style={styles.version}>FixMyCity · v1.0.0</Text>
     </ScrollView>
   );
 }

@@ -20,6 +20,7 @@ const notificationSchema = new mongoose.Schema(
       ref: 'Report',
       default: null,
     },
+    reportCategory: String,
     link: { type: String, default: '' },
     read: { type: Boolean, default: false },
   },

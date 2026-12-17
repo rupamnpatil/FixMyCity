@@ -1,5 +1,5 @@
 import axios, { AxiosError, type AxiosAdapter } from 'axios';
-import { clearSessionStorage, demoMode, sessionKeys, sessionStore } from './config';
+import { apiBase, clearSessionStorage, demoMode, sessionKeys, sessionStore } from './config';
 
 const demoAdapter: AxiosAdapter | undefined = import.meta.env.MODE === 'demo' ? async (config) => {
   const { demoRequest, DemoError } = await import('./demo');
@@ -22,7 +22,7 @@ const demoAdapter: AxiosAdapter | undefined = import.meta.env.MODE === 'demo' ? 
 } : undefined;
 
 const client = axios.create({
-  baseURL: demoMode ? '/api' : import.meta.env.VITE_API_URL || 'http://localhost:5000/api',
+  baseURL: demoMode ? '/api' : apiBase,
   timeout: 30000,
   ...(demoMode ? { adapter: demoAdapter } : {}),
 });

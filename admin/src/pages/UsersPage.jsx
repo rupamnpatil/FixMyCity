@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useMemo } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link, Navigate, useSearchParams } from 'react-router-dom';
 import {
   Users,
   ShieldCheck,
@@ -17,6 +17,7 @@ import { useLanguage } from '../context/LanguageContext';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import SkeletonList from '../components/SkeletonList';
+import { demoMode } from '../services/config';
 
 export default function UsersPage() {
   const { user: currentUser } = useAuth();
@@ -33,7 +34,7 @@ export default function UsersPage() {
   const [roleFilter, setRoleFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
 
-  const [showOfficerForm, setShowOfficerForm] = useState(Boolean(requestedTeam));
+  const [showOfficerForm, setShowOfficerForm] = useState(demoMode && Boolean(requestedTeam));
   const [officerName, setOfficerName] = useState('');
   const [officerEmail, setOfficerEmail] = useState('');
   const [officerPassword, setOfficerPassword] = useState('');
@@ -99,14 +100,15 @@ export default function UsersPage() {
 
   const handleCreateOfficer = async (e) => {
     e.preventDefault();
-    if (officerAuthorityId !== 'citywide' && !authorities.some(({ _id }) => _id === officerAuthorityId)) return;
+    const scope = demoMode ? officerAuthorityId : 'citywide';
+    if (scope !== 'citywide' && !authorities.some(({ _id }) => _id === scope)) return;
     setCreating(true);
     try {
       const res = await client.post('/users/admin', {
         name: officerName.trim(),
         email: officerEmail.trim(),
         password: officerPassword,
-        authorityId: officerAuthorityId === 'citywide' ? null : officerAuthorityId,
+        authorityId: scope === 'citywide' ? null : scope,
       });
       setUsers((prev) => [res.data.user, ...prev]);
       setOfficerName('');
@@ -114,7 +116,7 @@ export default function UsersPage() {
       setOfficerPassword('');
       setOfficerAuthorityId('');
       setShowOfficerForm(false);
-      showToast('Municipal officer account created.', 'success');
+      showToast(t(demoMode ? 'areas.saved' : 'staff.superAccountCreated'), 'success');
     } catch (err) {
       showToast(err.response?.data?.message || 'Failed to create officer account.', 'error');
     } finally {
@@ -205,13 +207,15 @@ export default function UsersPage() {
     );
   }
 
+  if (!demoMode && requestedTeam) return <Navigate replace to={`/admin/areas?team=${encodeURIComponent(requestedTeam)}`} />;
+
   return (
     <div className="admin-page">
       <div className="admin-page-inner">
         <header className="admin-page-heading">
           <div>
             <h1 className="civic-page-heading">{t('staff.people')}</h1>
-            <p className="civic-subtitle mt-1">{t('staff.peopleIntro')}</p>
+            <p className="civic-subtitle mt-1">{t(demoMode ? 'staff.peopleIntro' : 'staff.peopleAccountsIntro')}</p>
           </div>
           <button
             onClick={() => setShowOfficerForm((v) => !v)}
@@ -219,7 +223,7 @@ export default function UsersPage() {
             className="civic-button civic-button--primary shrink-0"
           >
             {showOfficerForm ? <X className="w-4 h-4" /> : <UserPlus className="w-4 h-4" />}
-            <span>{showOfficerForm ? t('staff.closeForm') : t('staff.staffAdd')}</span>
+            <span>{showOfficerForm ? t('staff.closeForm') : t(demoMode ? 'staff.staffAdd' : 'staff.addSuperAccount')}</span>
           </button>
         </header>
         <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
@@ -235,7 +239,7 @@ export default function UsersPage() {
             className="bg-white border border-slate-200 rounded-xl p-5 shadow-xs space-y-4"
           >
             <h2 className="text-base font-bold">
-              {t('staff.staffCreate')}
+              {t(demoMode ? 'staff.staffCreate' : 'staff.addSuperAccount')}
             </h2>
             <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
               <input
@@ -267,7 +271,7 @@ export default function UsersPage() {
                 className="bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs font-semibold"
                 required
               />
-              <select
+              {demoMode && <select
                 aria-label="Officer access scope"
                 required
                 value={officerAuthorityId}
@@ -277,14 +281,14 @@ export default function UsersPage() {
                 <option value="" disabled>{t('staff.selectDepartmentTeam')}</option>
                 {teamOptions}
                 <option value="citywide">{t('staff.citywide')}</option>
-              </select>
+              </select>}
             </div>
             <button
               type="submit"
-              disabled={creating || (!authorities.some(({ _id }) => _id === officerAuthorityId) && officerAuthorityId !== 'citywide')}
+              disabled={creating || (demoMode && !authorities.some(({ _id }) => _id === officerAuthorityId) && officerAuthorityId !== 'citywide')}
               className="bg-[#0F766E] hover:bg-[#0D655E] text-white text-xs font-bold px-5 py-2 rounded-lg transition disabled:opacity-50 cursor-pointer"
             >
-              {creating ? 'Creating Officer...' : 'Create Officer Login'}
+              {t(creating ? 'profileUI.saving' : 'areas.save')}
             </button>
           </form>
         )}

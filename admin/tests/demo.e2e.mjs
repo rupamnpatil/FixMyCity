@@ -6,6 +6,50 @@ import { resolve } from 'node:path';
 import { chromium } from 'playwright-core';
 import { createServer } from 'vite';
 
+test('alert expiry uses IST and removes an alert from open pages after its deadline', { timeout: 45000 }, async () => {
+  const server = await createServer({ mode: 'demo', server: { host: '127.0.0.1', port: 0 } });
+  await server.listen();
+  const base = `http://127.0.0.1:${server.httpServer.address().port}`;
+  let browser;
+  try {
+    browser = await chromium.launch({ channel: process.env.FIXMYCITY_TEST_BROWSER || 'chrome', headless: true });
+    const page = await browser.newPage({ timezoneId: 'America/Los_Angeles', reducedMotion: 'reduce' });
+    await page.clock.install({ time: new Date('2030-01-02T18:28:00.000Z') });
+    await page.route('**/*', route => route.request().url().startsWith(base) ? route.continue() : route.abort());
+    await page.goto(base);
+    const switchRole = async (name) => {
+      await page.getByLabel('Demo role switcher').click();
+      await page.getByRole('button', { name, exact: true }).click();
+    };
+    await switchRole('Super Admin');
+    await page.goto(base + '/admin/announcements');
+    const expiry = page.getByLabel('Expires at (IST, optional)');
+    await expiry.fill('2030-01-02T23:57');
+    assert.equal(await expiry.evaluate(input => input.validity.rangeUnderflow), true);
+    await expiry.fill('2030-01-03T00:01');
+    await page.getByPlaceholder('e.g. Heavy Rain Alert or Scheduled Maintenance').fill('Overnight water work');
+    await page.getByPlaceholder('Provide affected areas, safety guidelines, and helpline numbers...').fill('Crews are inspecting a valve.');
+    await page.getByLabel('Target Jurisdiction / Ward').selectOption('ward-01');
+    await page.getByRole('button', { name: 'Publish to Citizen Apps' }).click();
+    const deadline = page.locator('time[datetime="2030-01-02T18:31:00.000Z"]');
+    await deadline.waitFor();
+    assert.match(await deadline.textContent(), /3 Jan 2030.*12:01.*IST/i);
+    await switchRole('Verified Citizen');
+    await page.goto(base + '/app/alerts');
+    const alert = page.getByRole('heading', { name: 'Overnight water work' });
+    await alert.waitFor();
+    await page.clock.fastForward(4 * 60_000);
+    await alert.waitFor({ state: 'hidden' });
+    await switchRole('Super Admin');
+    await page.goto(base + '/admin/announcements');
+    await page.getByText('Monsoon drain inspections', { exact: true }).waitFor();
+    assert.equal(await alert.count(), 0);
+  } finally {
+    await browser?.close();
+    await server.close();
+  }
+});
+
 test('a delegated district admin can find its local body and appoint staff from a phone-sized screen', { timeout: 45000 }, async () => {
   const server = await createServer({ mode: 'production', define: { 'import.meta.env.VITE_API_URL': '"/api"', 'import.meta.env.VITE_SOCKET_URL': '"/"' }, server: { host: '127.0.0.1', port: 0 } });
   await server.listen();
@@ -14,11 +58,13 @@ test('a delegated district admin can find its local body and appoint staff from 
   try {
     browser = await chromium.launch({ channel: process.env.FIXMYCITY_TEST_BROWSER || 'chrome', headless: true });
     const page = await browser.newPage({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' });
-    const user = { id: 'district-admin', name: 'District staff', role: 'admin', jurisdictionId: 'district-a', jurisdiction: { name: 'District A', type: 'district' } };
+    const user = { id: 'district-admin', name: 'District official', role: 'admin', jurisdictionId: 'district-a', isAreaOfficial: true, jurisdiction: { name: 'District A', type: 'district' } };
     const areas = [
       { _id: 'district-a', name: 'District A', type: 'district', ancestorIds: [] },
       { _id: 'local-a', name: 'Local Body A', type: 'municipality', parentId: 'district-a', ancestorIds: ['district-a'] },
     ];
+    const report = { _id: 'district-ticket', description: 'Drain blocked near a footpath', category: 'drainage', status: 'submitted',
+      createdAt: '2025-01-01T00:00:00Z', reporterId: { name: 'Citizen' }, municipalityId: areas[1] };
     let appointment;
     const staff = [];
     await page.route('**/*', (route) => {
@@ -27,6 +73,15 @@ test('a delegated district admin can find its local body and appoint staff from 
       if (!url.pathname.startsWith('/api/')) return route.continue();
       if (url.pathname === '/api/auth/me') return route.fulfill({ json: { user } });
       if (url.pathname === '/api/jurisdictions') return route.fulfill({ json: { areas, scope: user.jurisdictionId } });
+      if (url.pathname === '/api/jurisdictions/staff/local-admin' && route.request().method() === 'DELETE') {
+        staff.length = 0;
+        return route.fulfill({ json: { id: 'local-admin' } });
+      }
+      if (url.pathname === '/api/jurisdictions/local-a' && route.request().method() === 'DELETE') {
+        areas.splice(1, 1);
+        return route.fulfill({ json: { id: 'local-a' } });
+      }
+      if (url.pathname === `/api/reports/${report._id}`) return route.fulfill({ json: { report } });
       if (url.pathname === '/api/jurisdictions/staff') {
         if (route.request().method() === 'POST') {
           appointment = route.request().postDataJSON();
@@ -57,11 +112,12 @@ test('a delegated district admin can find its local body and appoint staff from 
     await page.getByLabel('Work email').fill('staff@example.com');
     await page.getByLabel('Initial password').fill('test-fixture-pass');
     const assignment = page.getByLabel('Assigned area or team');
-    assert.equal(await assignment.locator('option[value="area:district-a"]').count(), 0);
+    assert.equal(await assignment.locator('option[value="area:district-a"]').count(), 1);
     assert.equal(await assignment.inputValue(), 'area:local-a');
     await page.getByRole('button', { name: 'Save', exact: true }).click();
     await page.getByRole('heading', { name: 'Municipal staff' }).waitFor();
     assert.equal(appointment.jurisdictionId, 'local-a');
+    assert.equal(await page.getByRole('button', { name: 'Appoint official' }).count(), 0);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     if (process.env.FIXMYCITY_SCREENSHOTS) {
       await mkdir(process.env.FIXMYCITY_SCREENSHOTS, { recursive: true });
@@ -69,6 +125,23 @@ test('a delegated district admin can find its local body and appoint staff from 
     }
     await page.goto(`${base}/admin/super/users`);
     await page.waitForURL(`${base}/admin`);
+    await page.goto(`${base}/admin?ticket=${report._id}`);
+    await page.getByText(report.description, { exact: true }).first().waitFor();
+    await page.getByRole('button', { name: 'Mark In Progress' }).waitFor();
+    assert.equal(await page.getByRole('region', { name: 'Reporter contact details' }).count(), 0);
+    await page.goto(`${base}/admin/areas`);
+    await page.getByRole('button', { name: /District A \/ Local Body A/ }).click();
+    await page.getByRole('button', { name: 'Remove staff' }).click();
+    let dialog = page.getByRole('dialog', { name: 'Remove staff' });
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await page.getByRole('heading', { name: 'Municipal staff' }).waitFor();
+    await page.getByRole('button', { name: 'Remove staff' }).click();
+    await dialog.getByRole('button', { name: 'Remove staff' }).click();
+    await page.getByRole('heading', { name: 'Municipal staff' }).waitFor({ state: 'hidden' });
+    await page.getByRole('button', { name: 'Remove area' }).click();
+    dialog = page.getByRole('dialog', { name: 'Remove area' });
+    await dialog.getByRole('button', { name: 'Remove area' }).click();
+    await page.getByRole('button', { name: /District A \/ Local Body A/ }).waitFor({ state: 'hidden' });
   } finally {
     await browser?.close();
     await server.close();
@@ -415,8 +488,8 @@ test('demo completes resident-to-officer workflow and isolates super-admin route
 
     await selectRole('Verified Citizen');
     await page.waitForURL('**/app/feed');
-    const pothole = page.getByText('Pothole near the bus stop', { exact: true });
-    const blockedDrain = page.getByText('Blocked drain near the school entrance', { exact: true });
+    const pothole = page.getByRole('link', { name: 'Pothole', exact: true }).first();
+    const blockedDrain = page.getByRole('link', { name: 'Drainage', exact: true });
     await pothole.waitFor();
     await blockedDrain.waitFor();
     const category = page.getByLabel('Type of problem', { exact: true });
@@ -426,14 +499,15 @@ test('demo completes resident-to-officer workflow and isolates super-admin route
     await page.getByRole('status').filter({ hasText: 'Reports shown (2)' }).waitFor();
     const statusFilters = page.getByRole('group', { name: 'Filter by status', exact: true });
     await statusFilters.getByRole('button', { name: 'Submitted', exact: true }).click();
-    await blockedDrain.waitFor();
-    assert.equal(await category.inputValue(), '');
+    await blockedDrain.waitFor({ state: 'hidden' });
+    assert.equal(await category.inputValue(), 'pothole');
     await statusFilters.getByRole('button', { name: 'All', exact: true }).click();
     await pothole.waitFor();
     const feedSearch = page.getByRole('searchbox');
-    await feedSearch.fill('Ward 01 pothole');
+    await feedSearch.fill('pothole');
     await feedSearch.press('Enter');
     await page.getByRole('status').filter({ hasText: 'Reports shown (2)' }).waitFor();
+    assert.equal(await page.getByText('Pothole near the bus stop', { exact: true }).count(), 0);
     await page.getByRole('button', { name: 'Clear search', exact: true }).click();
     assert.equal(await feedSearch.inputValue(), '');
     await feedSearch.fill('No matching reports');
@@ -464,8 +538,9 @@ test('demo completes resident-to-officer workflow and isolates super-admin route
     await page.goto(`${base}/app/report?lat=18.5038&lng=73.8206`);
     await page.getByText('Location selected', { exact: true }).waitFor();
     await page.locator('img.leaflet-marker-icon').evaluate((img) => img.decode());
-    await page.getByRole('button', { name: 'Vote for existing report' }).waitFor();
-    await page.getByRole('button', { name: 'Add photo to existing report' }).waitFor();
+    const publicNearby = await request('get', '/reports/nearby?lat=18.5038&lng=73.8206&radius=15&category=pothole&activeOnly=true');
+    assert.deepEqual(publicNearby.data.reports, []);
+    assert.equal(await page.getByRole('button', { name: 'Vote for existing report' }).count(), 0);
     const locationSearch = page.getByLabel('Search for a report location');
     await locationSearch.fill('Market');
     await locationSearch.press('Enter');
@@ -605,6 +680,7 @@ test('demo completes resident-to-officer workflow and isolates super-admin route
     await page.goto(`${base}/admin?ticket=${reportId}`);
     const dossier = page.getByRole('dialog', { name: 'Report details' });
     await dossier.getByLabel('Staff note').fill('Fixed the pothole and inspected the surface.');
+    assert.equal(await dossier.getByRole('region', { name: 'Reporter contact details' }).count(), 0);
     await dossier.getByLabel('Add repair photo').setInputFiles(fileURLToPath(new URL('../src/assets/demo/road-after.webp', import.meta.url)));
     await dossier.getByRole('button', { name: 'Mark Resolved', exact: true }).click();
     await dossier.getByAltText('After the repair').waitFor();
@@ -648,6 +724,18 @@ test('demo completes resident-to-officer workflow and isolates super-admin route
     await selectRole('Verified Citizen');
     await page.getByRole('heading', { name: 'Local Reports' }).waitFor();
     await capture('citizen-desktop');
+    const accountCard = page.locator('.atlas-citizen-rail .atlas-rail-context');
+    await accountCard.getByText('Demo Citizen', { exact: true }).waitFor();
+    const accountContrast = await accountCard.evaluate((card) => {
+      const luminance = (rgb) => rgb.match(/\d+/g).map(Number).slice(0, 3).map((channel) => {
+        const value = channel / 255;
+        return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+      }).reduce((total, channel, index) => total + channel * [0.2126, 0.7152, 0.0722][index], 0);
+      const foreground = luminance(getComputedStyle(card.lastElementChild).color);
+      const background = luminance(getComputedStyle(card).backgroundColor);
+      return (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05);
+    });
+    assert(accountContrast >= 4.5, 'The desktop account name should contrast with its card.');
     await page.getByRole('button', { name: 'Notifications', exact: true }).click();
     await page.getByText('Report status updated', { exact: true }).click();
     await page.waitForURL(`**/app/ticket/${reportId}`);
@@ -705,7 +793,7 @@ test('demo completes resident-to-officer workflow and isolates super-admin route
   }
 });
 
-test('live homepage and GIS show actual totals or unavailable states, with citizen-only Remember me', { timeout: 60000 }, async () => {
+test('live homepage and GIS show actual totals or unavailable states, with citizen-only Remember me', { timeout: 120000 }, async () => {
   const server = await createServer({
     mode: 'production',
     define: {
@@ -808,7 +896,7 @@ test('live homepage and GIS show actual totals or unavailable states, with citiz
         return route.fulfill({ status: 404, json: { success: false, message: 'Route not found' } });
       }
       if (url.pathname === '/api/reports/feed') {
-        return route.fulfill({ json: { reports: url.searchParams.get('q') === 'Ward 04 pothole' ? [oldReport] : [] } });
+        return route.fulfill({ json: { reports: url.searchParams.get('q') === 'pothole' ? [oldReport] : [] } });
       }
       if (url.pathname === '/api/reports') {
         if (route.request().method() === 'POST') {
@@ -876,10 +964,18 @@ test('live homepage and GIS show actual totals or unavailable states, with citiz
     assert.equal(await page.evaluate(() => sessionStorage.getItem('token')), 'resident-session');
     assert.equal(await page.evaluate(() => localStorage.getItem('token')), null);
     await page.setViewportSize({ width: 390, height: 844 });
-    const issueSearch = page.getByRole('searchbox', { name: 'Search issues or places' });
-    await issueSearch.fill('Ward 04 pothole');
+    const issueSearch = page.getByRole('searchbox', { name: 'Search by issue type' });
+    await issueSearch.fill('pothole');
     await issueSearch.press('Enter');
-    await page.getByText(oldReport.description, { exact: true }).waitFor();
+    await page.getByRole('link', { name: 'Pothole', exact: true }).waitFor();
+    assert.equal(await page.getByText(oldReport.description, { exact: true }).count(), 0);
+    await page.getByLabel('Type of problem', { exact: true }).selectOption('pothole');
+    const combinedFilters = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return url.pathname === '/api/reports/feed' && url.searchParams.get('category') === 'pothole' && url.searchParams.get('status') === 'submitted';
+    });
+    await page.getByRole('group', { name: 'Filter by status', exact: true }).getByRole('button', { name: 'Submitted', exact: true }).click();
+    assert.equal((await combinedFilters).ok(), true);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
 
     await page.goto(base + '/app/report?lat=1&lng=1');
@@ -1063,16 +1159,22 @@ test('a national admin can choose a city location and assign a report to its que
     const catalogBoundary = { id: '1001', label: 'Local Body A, District A, State A', release: 'catalog-fixture', source: 'Boundary catalog fixture',
       geometry: { type: 'Polygon', coordinates: [[[73, 19], [73.1, 19], [73.1, 19.1], [73, 19]]] } };
     const report = { _id: 'needs-review', description: 'Damage to public property', category: 'vandalism', status: 'submitted', createdAt: '2025-01-01T00:00:00Z' };
+    let staffAccount = { _id: 'selected-staff', name: 'Area staff', email: 'staff@example.invalid', jurisdictionId: city };
     let locationRequest;
     let cityAssignmentRequest;
     let boundaryRequest;
+    const matchingRequests = [];
     await page.route('**/*', (route) => {
       const url = new URL(route.request().url());
       if (url.origin !== base) return route.abort();
       if (!url.pathname.startsWith('/api/')) return route.continue();
       if (url.pathname === '/api/auth/me') return route.fulfill({ json: { user } });
       if (url.pathname === '/api/jurisdictions') return route.fulfill({ json: { areas: [city] } });
-      if (url.pathname === '/api/jurisdictions/staff') return route.fulfill({ json: { staff: [], pages: 1 } });
+      if (url.pathname === '/api/jurisdictions/staff') return route.fulfill({ json: { staff: [staffAccount], pages: 1 } });
+      if (url.pathname === '/api/jurisdictions/staff/selected-staff/official') {
+        staffAccount = { ...staffAccount, isAreaOfficial: route.request().postDataJSON().enabled };
+        return route.fulfill({ json: { user: staffAccount } });
+      }
       if (url.pathname === '/api/jurisdictions/city-locations') return route.fulfill({ json: { results: [location] } });
       if (url.pathname === `/api/jurisdictions/${city._id}/city-location`) {
         locationRequest = route.request().postDataJSON();
@@ -1084,7 +1186,17 @@ test('a national admin can choose a city location and assign a report to its que
         boundaryRequest = route.request().postDataJSON();
         return route.fulfill({ json: { area: { ...city, coverageRef: 'file:test-coverage', coverageLabel: catalogBoundary.label } } });
       }
-      if (url.pathname === `/api/reports/${report._id}`) return route.fulfill({ json: { report } });
+      if (url.pathname === `/api/jurisdictions/${city._id}/reconcile-reports`) {
+        matchingRequests.push(route.request().postDataJSON());
+        return route.fulfill({ json: matchingRequests.length === 1 ? { matched: 2, next: 'next-batch' }
+          : { matched: matchingRequests.length === 2 ? 1 : 0, next: null } });
+      }
+      if (url.pathname === `/api/reports/${report._id}`) return route.fulfill({ json: {
+        report, canViewReporterContact: true,
+      } });
+      if (url.pathname === `/api/reports/${report._id}/reporter-contact`) return route.fulfill({ json: {
+        reporter: { name: 'Test resident', email: 'resident@example.invalid', phone: '1234567890' },
+      } });
       if (url.pathname === `/api/reports/${report._id}/manage`) {
         cityAssignmentRequest = route.request().postDataJSON();
         return route.fulfill({ json: { report: { ...report, municipalityId: city } } });
@@ -1096,6 +1208,11 @@ test('a national admin can choose a city location and assign a report to its que
       sessionStorage.setItem('user', JSON.stringify(account));
     }, user);
     await page.goto(`${base}/admin/areas`);
+    await page.getByRole('button', { name: 'Designate as official' }).click();
+    await page.getByRole('dialog', { name: 'Designate as official' }).getByRole('button', { name: 'Designate as official' }).click();
+    await page.getByRole('button', { name: 'Revoke official appointment' }).click();
+    await page.getByRole('dialog', { name: 'Revoke official appointment' }).getByRole('button', { name: 'Revoke official appointment' }).click();
+    await page.getByRole('button', { name: 'Designate as official' }).waitFor();
     await page.getByRole('button', { name: city.name, exact: true }).click();
     await page.getByRole('button', { name: 'Set city location' }).click();
     const cityLocation = page.getByRole('dialog', { name: 'Set city location' });
@@ -1120,7 +1237,18 @@ test('a national admin can choose a city location and assign a report to its que
     await useBoundary.click();
     await catalog.waitFor({ state: 'hidden' });
     assert.deepEqual(boundaryRequest, { release: catalogBoundary.release, reviewed: true, currentCoverageRef: null });
+    await page.getByText('Reports added to the city queue: 3', { exact: true }).waitFor();
+    assert.deepEqual(matchingRequests.map(({ after }) => after), [null, 'next-batch']);
+    await page.getByRole('button', { name: 'Match earlier reports' }).click();
+    await page.getByText('No unassigned reports matched this city.', { exact: true }).waitFor();
     await page.goto(`${base}/admin?ticket=${report._id}`);
+    const reporter = page.getByRole('region', { name: 'Reporter contact details' });
+    await reporter.waitFor();
+    assert.equal(await reporter.getByText('resident@example.invalid', { exact: true }).count(), 0);
+    await reporter.getByLabel('Reason for viewing contact details').selectOption('clarify_report');
+    await reporter.getByRole('button', { name: 'View contact details' }).click();
+    await reporter.getByText('resident@example.invalid', { exact: true }).waitFor();
+    await reporter.getByText('1234567890', { exact: true }).waitFor();
     const savedAssignment = page.waitForResponse((response) => response.url().endsWith(`/reports/${report._id}/manage`) && response.ok());
     await page.getByLabel('Send to city queue').selectOption(city._id);
     await savedAssignment;

@@ -26,7 +26,7 @@ test('a district admin can appoint municipal staff and only work with reports in
   process.env.JWT_SECRET = 'national-staff-fixture';
   t.after(() => { if (oldSecret === undefined) delete process.env.JWT_SECRET; else process.env.JWT_SECRET = oldSecret; });
 
-  const admin = { _id: makeId(10), role: 'regional_admin', jurisdictionId: district._id };
+  const admin = { _id: makeId(10), role: 'regional_admin', jurisdictionId: district._id, isAreaOfficial: true };
   const userQuery = (value) => ({ select() { return this; }, populate() { return this; }, lean: async () => value, then(resolve) { resolve(value); } });
   t.mock.method(User, 'findById', (id) => userQuery(id === admin._id ? admin : { _id: makeId(11) }));
   t.mock.method(Jurisdiction, 'findById', (id) => userQuery([district, municipality, otherMunicipality].find(({ _id }) => _id === id)));
@@ -58,13 +58,17 @@ test('a district admin can appoint municipal staff and only work with reports in
   });
 
   const staff = { name: 'Staff A', email: 'staff@example.com', password: 'test-fixture-pass' };
-  assert.equal((await request('/areas/staff', { ...staff, jurisdictionId: district._id })).status, 403);
+  assert.equal((await request('/areas/staff', { ...staff, jurisdictionId: district._id, official: true })).status, 403);
+  assert.equal((await request('/areas/staff', { ...staff, jurisdictionId: district._id })).status, 201);
   assert.equal((await request('/areas/staff', { ...staff, jurisdictionId: otherMunicipality._id })).status, 403);
   assert.equal((await request('/areas/staff', { ...staff, authorityId: otherTeam })).status, 403);
   assert.equal((await request('/areas/staff', { ...staff, jurisdictionId: municipality._id, role: 'super_admin' })).status, 201);
-  assert.equal(appointed.mock.callCount(), 1);
-  assert.equal(appointed.mock.calls[0].arguments[0].role, 'regional_admin');
-  assert.equal(appointed.mock.calls[0].arguments[0].jurisdictionId, municipality._id);
+  assert.equal(appointed.mock.callCount(), 2);
+  assert.equal(appointed.mock.calls[0].arguments[0].jurisdictionId, district._id);
+  assert.equal(appointed.mock.calls[0].arguments[0].isAreaOfficial, false);
+  assert.equal(appointed.mock.calls[1].arguments[0].role, 'regional_admin');
+  assert.equal(appointed.mock.calls[1].arguments[0].jurisdictionId, municipality._id);
+  assert.equal(appointed.mock.calls[1].arguments[0].isAreaOfficial, false);
   assert.equal((await request('/users')).status, 403);
   assert.equal((await request(`/reports/${makeId(12)}`)).status, 200);
   assert.equal((await request(`/reports/${makeId(13)}`)).status, 403);

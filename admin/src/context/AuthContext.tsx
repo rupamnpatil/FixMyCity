@@ -14,6 +14,7 @@ type User = {
   authorityId?: { _id: string; name: string; department?: string } | null;
   jurisdictionId?: string | null;
   jurisdiction?: { name: string; type: 'state' | 'district' | 'municipality' } | null;
+  reportCategories?: string[] | null;
   isEmailVerified: boolean;
   isPhoneVerified: boolean;
   smsVerificationAvailable?: boolean;

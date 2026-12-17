@@ -24,7 +24,7 @@ const computePolygonArea = (rings) => {
  * Keep existing department coverage available until the specialist team is configured.
  * An unrelated department leaves the report for manual routing.
  */
-const resolveAuthorityForLocation = async (lng, lat, category = null, { includeMatchingWards = false } = {}) => {
+const resolveAuthorityForLocation = async (lng, lat, category = null, { includeMatchingWards = false, allowGeocoder = true } = {}) => {
   const point = { type: 'Point', coordinates: [lng, lat] };
   const priorities = departmentPriority(category);
   const department = priorities[0] ?? null;
@@ -42,7 +42,7 @@ const resolveAuthorityForLocation = async (lng, lat, category = null, { includeM
       type: 'municipality',
       coverageBoundary: { $geoIntersects: { $geometry: point } },
     }).select('_id name').limit(2).lean();
-    if (!cities.length && !usesPublicGeocoder && await Jurisdiction.exists({ locationKey: { $exists: true } })) {
+    if (allowGeocoder && !cities.length && !usesPublicGeocoder && await Jurisdiction.exists({ locationKey: { $exists: true } })) {
       const locationKeys = await reverseCityKeys(lng, lat).catch(() => []);
       if (locationKeys.length) {
         cities = await Jurisdiction.find({ type: 'municipality', locationKey: { $in: locationKeys } }).select('_id name').limit(2).lean();

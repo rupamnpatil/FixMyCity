@@ -1,4 +1,4 @@
-import React, { useState, useCallback } from 'react';
+import React, { useState, useCallback, useEffect, useRef } from 'react';
 import {
   View, Text, FlatList, StyleSheet, ActivityIndicator, RefreshControl,
 } from 'react-native';
@@ -17,22 +17,47 @@ export default function AnnouncementsScreen() {
   const [announcements, setAnnouncements] = useState([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const request = useRef(null);
 
-  const fetchData = async () => {
+  const fetchData = useCallback(async () => {
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
     try {
-      const res = await client.get('/announcements');
+      const res = await client.get('/announcements', { signal: controller.signal });
+      if (controller.signal.aborted) return;
       setAnnouncements(res.data.announcements || []);
-    } catch (err) { console.log(err.message); }
-    finally { setLoading(false); setRefreshing(false); }
-  };
+      setLoadFailed(false);
+    } catch { if (!controller.signal.aborted) setLoadFailed(true); }
+    finally {
+      if (!controller.signal.aborted) {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    }
+  }, []);
 
-  useFocusEffect(useCallback(() => { fetchData(); }, []));
+  useFocusEffect(useCallback(() => { fetchData(); }, [fetchData]));
+  useEffect(() => () => request.current?.abort(), []);
+
+  useEffect(() => {
+    const expiries = announcements.map(({ expiresAt }) => Date.parse(expiresAt)).filter(Number.isFinite);
+    if (!expiries.length) return undefined;
+    const next = Math.min(...expiries);
+    let timer;
+    const prune = () => {
+      const now = Date.now();
+      if (next > now) timer = setTimeout(prune, Math.min(next - now, 60_000));
+      else setAnnouncements((items) => items.filter(({ expiresAt }) => !expiresAt || Date.parse(expiresAt) > now));
+    };
+    timer = setTimeout(prune, Math.max(0, Math.min(next - Date.now(), 60_000)));
+    return () => clearTimeout(timer);
+  }, [announcements]);
 
   useSocket({
-    onAnnouncementNew: (a) =>
-      setAnnouncements((prev) => (prev.some((x) => x._id === a._id) ? prev : [a, ...prev])),
-    onAnnouncementDeleted: ({ id }) =>
-      setAnnouncements((prev) => prev.filter((x) => x._id !== id)),
+    onAnnouncementNew: fetchData,
+    onAnnouncementDeleted: fetchData,
   });
 
   if (loading) {
@@ -51,7 +76,7 @@ export default function AnnouncementsScreen() {
       </View>
 
       <FlatList
-        data={announcements}
+        data={announcements.filter(({ expiresAt }) => !expiresAt || Date.parse(expiresAt) > Date.now())}
         keyExtractor={(item) => item._id}
         contentContainerStyle={styles.list}
         refreshControl={
@@ -63,8 +88,8 @@ export default function AnnouncementsScreen() {
         }
         ListEmptyComponent={
           <View style={styles.empty}>
-            <Text style={styles.emptyTitle}>No active alerts</Text>
-            <Text style={styles.emptyText}>You're all caught up.</Text>
+            <Text style={styles.emptyTitle}>{loadFailed ? 'Could not load alerts' : 'No active alerts'}</Text>
+            <Text style={styles.emptyText}>{loadFailed ? 'Pull down to try again.' : "You're all caught up."}</Text>
           </View>
         }
         renderItem={({ item }) => {
@@ -77,11 +102,11 @@ export default function AnnouncementsScreen() {
                   <View style={[styles.tag, { backgroundColor: p.color + '15' }]}>
                     <Text style={[styles.tagText, { color: p.color }]}>{p.label}</Text>
                   </View>
-                  <Text style={styles.date}>
+                  {item.createdAt && Number.isFinite(Date.parse(item.createdAt)) && <Text style={styles.date}>
                     {new Date(item.createdAt).toLocaleDateString('en-IN', {
-                      day: 'numeric', month: 'short',
+                      day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata',
                     })}
-                  </Text>
+                  </Text>}
                 </View>
                 <Text style={styles.cardTitle}>{item.title}</Text>
                 <Text style={styles.cardBody}>{item.body}</Text>

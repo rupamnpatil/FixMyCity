@@ -60,7 +60,7 @@ export default function ReportDetailScreen({ route }) {
 
   return (
     <ScrollView style={styles.root} contentContainerStyle={{ paddingBottom: 40 }}>
-      {report.photoUrl && (
+      {isOwnReport && report.photoUrl && (
         <Image source={{ uri: report.photoUrl }} style={styles.hero} />
       )}
 
@@ -79,22 +79,23 @@ export default function ReportDetailScreen({ route }) {
           </View>
         </View>
 
-        <Text style={styles.description}>{report.description}</Text>
-        {report.hasVoice && (isOwnReport ? <VoiceEvidence id={id} /> : <Text>Private voice evidence attached</Text>)}
+        <Text style={styles.description}>{isOwnReport ? report.description : 'Report details are private.'}</Text>
+        {report.hasVoice && isOwnReport && <VoiceEvidence id={id} />}
         {report.corroborations?.filter((item) => item.canPlayVoice).map((item) => (
           <VoiceEvidence key={item._id} id={id} evidenceId={item._id} />
         ))}
-        {Number.isFinite(report.resolutionMinutes) && <InfoRow label="Repair turnaround"
+        {isOwnReport && Number.isFinite(report.resolutionMinutes) && <InfoRow label="Repair turnaround"
           value={`${Math.floor(report.resolutionMinutes / 60)}h ${report.resolutionMinutes % 60}m`} />}
-        {report.status === 'resolved' && report.resolvedPhotoUrl && <View>
+        {isOwnReport && report.status === 'resolved' && report.resolvedPhotoUrl && <View>
           <Text style={styles.timelineTitle}>Repair photo</Text>
           <Image source={{ uri: report.resolvedPhotoUrl }} style={styles.hero} />
         </View>}
 
-        <InfoRow label="Location" value={report.address || `${report.location.coordinates[1].toFixed(5)}°, ${report.location.coordinates[0].toFixed(5)}°`} />
-        <InfoRow label="Reported by" value={report.reporterId?.name || 'Anonymous'} />
-        <InfoRow label="Reported on" value={new Date(report.createdAt).toLocaleString()} />
-        {report.authorityId && (
+        {isOwnReport && report.location?.coordinates && (
+          <InfoRow label="Location" value={report.address || `${report.location.coordinates[1].toFixed(5)}°, ${report.location.coordinates[0].toFixed(5)}°`} />
+        )}
+        {isOwnReport && report.createdAt && <InfoRow label="Reported on" value={new Date(report.createdAt).toLocaleString()} />}
+        {isOwnReport && report.authorityId && (
           <InfoRow
             label="Assigned to"
             value={`${report.authorityId.name} · ${report.authorityId.department}`}
@@ -112,8 +113,9 @@ export default function ReportDetailScreen({ route }) {
           </Text>
         </TouchableOpacity>
 
-        <Text style={styles.timelineTitle}>Status Timeline</Text>
-        <View style={styles.timeline}>
+        {isOwnReport && report.statusHistory?.length > 0 && <View>
+          <Text style={styles.timelineTitle}>Status Timeline</Text>
+          <View style={styles.timeline}>
           {(report.statusHistory || []).map((entry, idx) => {
             const isLast = idx === report.statusHistory.length - 1;
             return (
@@ -130,7 +132,8 @@ export default function ReportDetailScreen({ route }) {
               </View>
             );
           })}
-        </View>
+          </View>
+        </View>}
       </View>
     </ScrollView>
   );

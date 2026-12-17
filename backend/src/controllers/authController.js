@@ -7,6 +7,7 @@ const { readResidence } = require('../services/residenceService');
 const { isSmsGatewayConfigured, normalizeIndianMobile, sendSmsOtp } = require('../services/smsService');
 const { isEmailGatewayConfigured, sendEmailOtp } = require('../services/emailService');
 const disconnectUser = require('../sockets/disconnectUser');
+const { reportCategoryAccess } = require('../services/staffScope');
 
 const MAX_OTP_ATTEMPTS = 5;
 const OTP_LOCK_MS = 15 * 60 * 1000;
@@ -75,6 +76,8 @@ const serializeUser = (user, area = null) => ({
   authorityId: user.authorityId || null,
   jurisdictionId: user.jurisdictionId?._id || user.jurisdictionId || null,
   jurisdiction: area ? { name: area.name, type: area.type } : null,
+  isAreaOfficial: Boolean(area && user.isAreaOfficial === true),
+  ...(user.role !== 'citizen' && { reportCategories: reportCategoryAccess(user) }),
   points: Math.max(0, user.points || 0),
   badges: user.badges || [],
 });
@@ -90,11 +93,15 @@ exports.isValidNewPassword = isValidNewPassword;
 exports.PASSWORD_LENGTH_MESSAGE = PASSWORD_LENGTH_MESSAGE;
 
 exports.register = async (req, res) => {
-  const { name, email, password, phone, cfTurnstileToken } = req.body;
-  if (!name || !email || !password) {
-    return res
-      .status(400)
-      .json({ success: false, message: 'Please fill in all required fields' });
+  const { name, email, password, phone, cfTurnstileToken } = req.body || {};
+  if (typeof name !== 'string' || !name.trim() || name.trim().length > 100) {
+    return res.status(400).json({ success: false, message: 'Enter a name of up to 100 characters.' });
+  }
+  if (typeof email !== 'string' || email.trim().length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+    return res.status(400).json({ success: false, message: 'Enter a valid email address.' });
+  }
+  if (phone != null && phone !== '' && !normalizeIndianMobile(phone)) {
+    return res.status(400).json({ success: false, message: 'Enter a valid Indian mobile number or leave it blank.' });
   }
 
   const turnstileOk = await verifyTurnstileToken(cfTurnstileToken, req.ip);
@@ -127,7 +134,7 @@ exports.register = async (req, res) => {
     name: String(name).trim(),
     email: normalizedEmail,
     password,
-    phone: phone ? String(phone).trim() : '',
+    phone: normalizeIndianMobile(phone),
     role: 'citizen',
     authorityId: null,
     ...(residence.value ? { residence: residence.value } : {}),

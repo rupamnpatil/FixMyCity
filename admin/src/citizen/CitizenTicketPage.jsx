@@ -5,7 +5,6 @@ import {
   ThumbsUp,
   Flag,
   MapPin,
-  ShieldCheck,
   Building2,
   Edit3,
   Trash2,
@@ -64,15 +63,7 @@ export default function CitizenTicketPage() {
     undefined,
     (u) => {
       if (u._id === id) {
-        setReport((prev) => ({
-          ...u,
-          hasUpvoted: typeof u.hasUpvoted === 'boolean' ? u.hasUpvoted : prev?.hasUpvoted,
-          isOwnReport: u.isOwnReport ?? prev?.isOwnReport,
-          corroborations: u.corroborations?.map((item) => ({
-            ...item,
-            canPlayVoice: item.canPlayVoice ?? prev?.corroborations?.find((old) => old._id === item._id)?.canPlayVoice,
-          })),
-        }));
+        void fetchReport();
       }
     },
     ({ id: deletedId }) => {
@@ -207,7 +198,7 @@ export default function CitizenTicketPage() {
   const count =
     typeof report.upvoteCount === 'number' ? report.upvoteCount : report.upvotes?.length || 0;
   const coords = report.location?.coordinates;
-  const hasCoords = Array.isArray(coords) && coords.length === 2;
+  const hasCoords = isOwner && Array.isArray(coords) && coords.length === 2;
 
   return (
     <div className="max-w-4xl mx-auto space-y-5">
@@ -222,11 +213,11 @@ export default function CitizenTicketPage() {
 
       <div className="civic-panel overflow-hidden">
         {/* Photos: Before & After */}
-        {report.resolvedPhotoUrl ? (
+        {isOwner && report.photoUrl && report.resolvedPhotoUrl ? (
           <RepairComparison before={report.photoUrl} after={report.resolvedPhotoUrl} />
-        ) : (
+        ) : isOwner && (report.photoUrl || report.resolvedPhotoUrl) && (
           <img
-            src={report.photoUrl}
+            src={report.photoUrl || report.resolvedPhotoUrl}
             alt={report.category}
             className="w-full max-h-96 object-cover bg-slate-100"
           />
@@ -276,9 +267,10 @@ export default function CitizenTicketPage() {
             </div>
           </div>
 
-          <p className="text-sm text-slate-700 leading-relaxed">{report.description}</p>
+          {!isOwner && <p className="text-sm text-slate-600">{t('reportDetails.privateSummary')}</p>}
+          {isOwner && <p className="text-sm text-slate-700 leading-relaxed">{report.description}</p>}
 
-          <div className="grid sm:grid-cols-2 gap-3 text-xs bg-slate-50 p-4 rounded-xl border border-slate-200">
+          {isOwner && <div className="grid sm:grid-cols-2 gap-3 text-xs bg-slate-50 p-4 rounded-xl border border-slate-200">
             <div className="space-y-1">
               <p className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
                 {t('reportDetails.location')}
@@ -294,10 +286,7 @@ export default function CitizenTicketPage() {
                 {t('reportDetails.who')}
               </p>
               <p className="font-bold text-slate-800 flex items-center gap-1.5">
-                <span>{report.reporterId?.name || t('reportDetails.resident')}</span>
-                {(report.reporterId?.isEmailVerified || report.reporterId?.isPhoneVerified) && (
-                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-                )}
+                <span>{t('reportDetails.resident')}</span>
               </p>
               {report.authorityId?.name && (
                 <p className="text-slate-600 flex items-center gap-1">
@@ -308,7 +297,7 @@ export default function CitizenTicketPage() {
                 </p>
               )}
             </div>
-          </div>
+          </div>}
 
           {/* Owner Actions */}
           {isOwner && (
@@ -352,8 +341,7 @@ export default function CitizenTicketPage() {
           )}
 
           {report.hasVoice && isOwner && <ReportVoiceEvidence key={report._id} reportId={report._id} />}
-          {report.hasVoice && !isOwner && <p className="text-sm text-slate-600">Private voice evidence attached</p>}
-          {Number.isFinite(report.resolutionMinutes) && <p className="text-sm font-semibold text-emerald-800">
+          {isOwner && Number.isFinite(report.resolutionMinutes) && <p className="text-sm font-semibold text-emerald-800">
             Resolved in {Math.floor(report.resolutionMinutes / 60)}h {report.resolutionMinutes % 60}m
           </p>}
 
@@ -414,7 +402,7 @@ export default function CitizenTicketPage() {
           )}
 
           {/* Audit Timeline */}
-          <div>
+          {isOwner && report.statusHistory?.length > 0 && <div>
             <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-500 mb-3">
               {t('reportDetails.history')}
             </h3>
@@ -435,7 +423,7 @@ export default function CitizenTicketPage() {
                 </div>
               ))}
             </div>
-          </div>
+          </div>}
         </div>
       </div>
 

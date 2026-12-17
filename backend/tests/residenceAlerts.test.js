@@ -78,7 +78,7 @@ test('only the owner can update or remove their saved residence through the prof
   assert.equal((await updateWith(null)).body.residence, null);
 });
 
-test('ward staff can queue email only for their assigned ward and citywide email is explicit', async (t) => {
+test('area administrators queue ward emails within scope and national email is explicit', async (t) => {
   let saved;
   t.mock.method(Announcement, 'create', async (fields) => {
     saved = fields;
@@ -87,16 +87,20 @@ test('ward staff can queue email only for their assigned ward and citywide email
   t.mock.method(Announcement, 'findById', () => ({ populate: () => ({ populate: async () => null }) }));
   t.mock.method(Authority, 'findById', (id) => selected(id === wardId ? { name: 'Market Ward' } : null));
   const body = { title: announcement.title, body: announcement.body, authorityId: null };
-  const scoped = await call(createAnnouncement, { user: { _id: userId, authorityId: wardId }, body: { ...body, authorityId: otherWard, sendCitywideEmail: true } });
+  const supervisor = { user: { _id: userId, role: 'regional_admin', isAreaOfficial: true }, staffScope: { _id: otherWard, type: 'municipality' }, scopedTeams: [wardId] };
+  assert.equal((await call(createAnnouncement, { user: { _id: userId, role: 'admin', authorityId: wardId }, body })).status, 403);
+  assert.equal((await call(createAnnouncement, { ...supervisor, body: { ...body, authorityId: otherWard } })).status, 403);
+  const scoped = await call(createAnnouncement, { ...supervisor, body: { ...body, authorityId: wardId } });
   assert.equal(scoped.status, 201);
   assert.equal(saved.authorityId, wardId);
   assert.equal(saved.emailDelivery.wardName, 'Market Ward');
   assert.equal(scoped.body.announcement.emailDelivery, undefined);
   assert.equal(scoped.body.announcement.emailStatus, undefined);
   assert.deepEqual(saved.emailStatus, { state: 'queued' });
-  await call(createAnnouncement, { body });
+  const national = { user: { _id: userId, role: 'admin' } };
+  await call(createAnnouncement, { ...national, body });
   assert.equal(saved.emailDelivery, undefined);
-  await call(createAnnouncement, { body: { ...body, sendCitywideEmail: true } });
+  await call(createAnnouncement, { ...national, body: { ...body, sendCitywideEmail: true } });
   assert.ok(saved.emailDelivery.nextAttemptAt instanceof Date);
 });
 
@@ -133,6 +137,32 @@ test('a department alert emails verified subscribers in its parent ward without 
   assert.ok(update.mock.calls.some(({ arguments: [, changes] }) => changes.$inc?.['emailStatus.accepted'] === 1));
   assert.equal(update.mock.calls.at(-1).arguments[1].$set['emailStatus.state'], 'complete');
   assert.deepEqual(update.mock.calls.at(-1).arguments[1].$unset, { emailDelivery: 1 });
+});
+
+test('a past, ambiguous, or invalid expiry cannot publish or queue an alert', async (t) => {
+  const create = t.mock.method(Announcement, 'create', async (fields) => new Announcement({ ...fields, _id: noticeId }));
+  t.mock.method(Announcement, 'findById', () => ({ populate: () => ({ populate: async () => null }) }));
+  const publish = (expiresAt) => call(createAnnouncement, {
+    user: { _id: userId, role: 'admin' },
+    body: { title: 'Water work', body: 'Maintenance is underway.', authorityId: null, sendCitywideEmail: true, expiresAt },
+  });
+  for (const expiry of [new Date(Date.now() - 60_000).toISOString(), '2099-02-31T13:00:00+05:30', '2099-04-01T08:00', 'next Tuesday', 3000]) {
+    assert.equal((await publish(expiry)).status, 400);
+  }
+  assert.equal(create.mock.callCount(), 0);
+  assert.equal((await publish('2099-04-01T00:15+05:30')).status, 201);
+  assert.equal(create.mock.calls[0].arguments[0].expiresAt.toISOString(), '2099-03-31T18:45:00.000Z');
+  assert.equal((await publish(null)).status, 201);
+  assert.equal(create.mock.calls[1].arguments[0].expiresAt, null);
+});
+
+test('the delivery worker drops an already-expired alert without emailing', async (t) => {
+  t.mock.method(Announcement, 'findOneAndUpdate', () => selected({ ...announcement, expiresAt: new Date(Date.now() - 1) }));
+  const update = t.mock.method(Announcement, 'updateOne', async () => ({ matchedCount: 1 }));
+  const send = t.mock.method(email, 'sendAnnouncementEmail', async () => ({ success: true }));
+  await processAnnouncementEmails();
+  assert.equal(send.mock.callCount(), 0);
+  assert.equal(update.mock.calls[0].arguments[1].$set['emailStatus.state'], 'expired');
 });
 
 test('staff can check email processing while residents see only published alerts', async (t) => {
