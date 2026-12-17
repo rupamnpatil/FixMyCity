@@ -4,12 +4,15 @@ const ReportCapture = require('../models/ReportCapture');
 const Authority = require('../models/Authority');
 const Jurisdiction = require('../models/Jurisdiction');
 const User = require('../models/User');
+const ReporterAccessLog = require('../models/ReporterAccessLog');
+const { emitAreaQueueEvent, emitQueueRoom } = require('../sockets/areaQueueEvents');
 const { DEPARTMENTS, CATEGORY_DEPARTMENT } = require('../utils/departments');
-const { isNationalAdmin, scopedTeamIds, scopedWards, scopedReportFilter } = require('../services/staffScope');
+const { canSupervise, reportCategoryAccess, jurisdictionFilter, scopedTeamIds, scopedWards, scopedReportFilter } = require('../services/staffScope');
 const upload = require('../middleware/upload');
 const { fetchGeocoder, usesPublicGeocoder } = require('../services/geocoderService');
 const {
   uploadToCloudinary,
+  reportPhotoUrl,
   deleteFromCloudinaryByUrl,
   uploadPrivateVoice,
   privateVoiceUrl,
@@ -47,99 +50,92 @@ const getUserWardId = (user) => {
   return String(user.authorityId._id || user.authorityId);
 };
 
-const fetchReportForView = (id, user) => {
-  const query = Report.findById(id)
-    .populate('authorityId', 'name department')
-    .populate('municipalityId', 'name');
-  return isNationalAdmin(user)
-    ? query.populate('reporterId', 'name email phone isPhoneVerified isEmailVerified')
-    : query;
+const fetchReportForView = (id) => Report.findById(id)
+  .populate('authorityId', 'name department')
+  .populate('municipalityId', 'name');
+
+const isAccount = (value, viewerId) => Boolean(value && viewerId && String(value._id || value) === String(viewerId));
+
+const resolutionTiming = (report) => {
+  if (report.status !== 'resolved' || !report.resolvedAt || !report.createdAt) return {};
+  const elapsed = new Date(report.resolvedAt) - new Date(report.createdAt);
+  return {
+    resolutionMinutes: Math.max(0, Math.floor(elapsed / 60000)),
+    resolvedOnTime: elapsed >= 0 && elapsed <= ON_TIME_HOURS * 3600000,
+  };
 };
 
-/**
- * Strip internal moderator flags, voter ObjectId arrays, and internal staff actor IDs
- * before returning reports to public citizen endpoints or global citizen socket feeds.
- */
-const sanitizeReportForPublic = (reportDoc, viewerId = null) => {
-  if (!reportDoc) return reportDoc;
-  const obj = typeof reportDoc.toObject === 'function' ? reportDoc.toObject() : { ...reportDoc };
-
-  const upvotesArr = Array.isArray(obj.upvotes) ? obj.upvotes : [];
-  const count = Math.max(
-    upvotesArr.length,
-    typeof obj.upvoteCount === 'number' && obj.upvoteCount >= 0 ? obj.upvoteCount : 0
-  );
-
-  obj.upvoteCount = count;
+// Keep the community payload an allowlist. Free text, attachments and routing can all contain personal details.
+const serializeReport = (report, viewerId = null, { staff = false, summary = false } = {}) => {
+  if (!report) return report;
+  const upvotes = report.upvotes || [];
+  const owner = isAccount(report.reporterId, viewerId);
+  const dto = {
+    _id: report._id,
+    category: report.category,
+    status: report.status,
+    reporterId: { name: 'Citizen' },
+    upvoteCount: Math.max(upvotes.length, report.upvoteCount || 0),
+  };
   if (viewerId) {
-    obj.hasUpvoted = upvotesArr.some((u) => String(u._id || u) === String(viewerId));
-    obj.isOwnReport = Boolean(obj.reporterId && String(obj.reporterId._id || obj.reporterId) === String(viewerId));
+    dto.isOwnReport = owner;
+    dto.hasUpvoted = upvotes.some((vote) => isAccount(vote, viewerId));
   }
-  delete obj.upvotes;
-  delete obj.flags;
-  delete obj.pointsAwardedOnCreate;
-  delete obj.resolvedPointsAwarded;
-  delete obj.staffRecognitionAwarded;
-  delete obj.municipalityId;
-  obj.hasVoice = Boolean(obj.voice);
-  delete obj.voice;
+  if (summary) return dto;
 
-  if (Array.isArray(obj.statusHistory)) {
-    obj.statusHistory = obj.statusHistory.map((h) => ({
-      _id: h._id,
-      status: h.status,
-      note: h.note || '',
-      timestamp: h.timestamp,
+  if (staff || owner) {
+    Object.assign(dto, {
+      description: report.description,
+      address: report.address,
+      location: report.location,
+      photoUrl: reportPhotoUrl(report.photoUrl),
+      resolvedPhotoUrl: report.status === 'resolved' ? reportPhotoUrl(report.resolvedPhotoUrl) : '',
+      authorityId: report.authorityId,
+      priority: report.priority,
+      createdAt: report.createdAt,
+      updatedAt: report.updatedAt,
+      resolvedAt: report.resolvedAt,
+      hasVoice: Boolean(report.voice),
+      statusHistory: (report.statusHistory || []).map(({ _id, status, note, timestamp }) => ({
+        _id, status, note: staff ? note || '' : '', timestamp,
+      })),
+      ...resolutionTiming(report),
+    });
+  }
+  if (staff) {
+    dto.municipalityId = report.municipalityId;
+    dto.flags = (report.flags || []).map(({ _id, reason, createdAt }) => ({ _id, reason, createdAt }));
+  }
+  const evidence = (report.corroborations || [])
+    .filter((item) => staff || isAccount(item.userId, viewerId))
+    .map(({ _id, description, photoUrl, voice, createdAt }) => ({
+      _id, description, photoUrl: reportPhotoUrl(photoUrl), hasVoice: Boolean(voice),
+      canPlayVoice: Boolean(voice), createdAt,
     }));
-  }
-
-  if (Array.isArray(obj.corroborations)) {
-    obj.corroborations = obj.corroborations.map((c) => ({
-      _id: c._id,
-      description: c.description || '',
-      photoUrl: c.photoUrl || '',
-      hasVoice: Boolean(c.voice),
-      ...(viewerId ? { canPlayVoice: Boolean(c.voice && String(c.userId) === String(viewerId)) } : {}),
-      createdAt: c.createdAt,
-    }));
-  }
-
-  obj.reporterId = { name: obj.isReporterDeleted ? 'Deleted Citizen' : 'Citizen' };
-  if (obj.status === 'resolved' && obj.resolvedAt && obj.createdAt) {
-    const elapsed = new Date(obj.resolvedAt) - new Date(obj.createdAt);
-    obj.resolutionMinutes = Math.max(0, Math.floor(elapsed / 60000));
-    obj.resolvedOnTime = elapsed >= 0 && elapsed <= ON_TIME_HOURS * 3600000;
-  }
-
-  return obj;
-};
-
-const serializeStaffReport = (report, user) => {
-  const dto = sanitizeReportForPublic(report);
-  dto.municipalityId = report.municipalityId;
-  dto.flags = (report.flags || []).map(({ _id, reason, createdAt }) => ({ _id, reason, createdAt }));
-  if (isNationalAdmin(user) && report.reporterId?.name && !report.isReporterDeleted) {
-    const { _id, name, email, phone, isEmailVerified, isPhoneVerified } = report.reporterId;
-    dto.reporterId = { _id, name, email, phone, isEmailVerified, isPhoneVerified };
-  }
+  if (staff || owner || evidence.length) dto.corroborations = evidence;
   return dto;
 };
 
-const emitReportEvent = (req, eventName, reportDoc) => {
+const sanitizeReportForPublic = (report, viewerId) => serializeReport(report, viewerId);
+const serializeStaffReport = (report) => serializeReport(report, null, { staff: true });
+
+const emitReportEvent = (req, eventName, reportDoc, previousQueue) => {
   const io = req.app.get('io');
   if (!io || !reportDoc) return;
   const wardId = reportDoc.authorityId?._id || reportDoc.authorityId;
   const publicPayload = sanitizeReportForPublic(reportDoc);
 
-  const staffPayload = serializeStaffReport(reportDoc);
-  io.to('admins:global').emit(eventName, staffPayload);
+  io.to('admins:global').emit(eventName, publicPayload);
   if (wardId) {
-    io.to(`admins:ward:${wardId}`).emit(eventName, staffPayload);
+    emitQueueRoom(io, `admins:ward:${wardId}`, reportDoc.category, eventName, publicPayload);
   }
   io.to('citizens').emit(eventName, publicPayload);
+  return emitAreaQueueEvent(io, eventName, publicPayload, reportDoc, previousQueue);
 };
 
 const assertAdminWardAccess = async (req, report) => {
+  const categories = reportCategoryAccess(req.user);
+  if (categories && !categories.includes(report.category)) return false;
   const userWardId = getUserWardId(req.user);
   const reportWardId = report.authorityId?._id || report.authorityId;
   if (req.staffScope) {
@@ -334,7 +330,7 @@ exports.getReportVoice = async (req, res) => {
     return res.status(404).json({ success: false, message: 'Audio evidence not found.' });
   }
   const report = await Report.findById(req.params.id)
-    .select('reporterId voice corroborations._id corroborations.userId corroborations.voice authorityId municipalityId');
+    .select('reporterId voice corroborations._id corroborations.userId corroborations.voice authorityId municipalityId category');
   const item = req.params.evidenceId ? report?.corroborations.id(req.params.evidenceId) : report;
   const account = req.params.evidenceId ? item?.userId : report?.reporterId;
   const owner = account && String(account) === String(req.user._id);
@@ -356,6 +352,7 @@ exports.getNearbyReports = async (req, res) => {
   }
 
   const query = {
+    reporterId: req.user._id,
     location: {
       $near: {
         $geometry: { type: 'Point', coordinates: [lngNum, latNum] },
@@ -368,11 +365,6 @@ exports.getNearbyReports = async (req, res) => {
   }
   if (activeOnly === 'true') {
     query.status = { $in: ['submitted', 'assigned', 'in_progress'] };
-    if (query.category) {
-      const { authority, municipalityId } = await resolveAuthorityForLocation(lngNum, latNum, query.category);
-      query.authorityId = authority?._id || null;
-      if (!authority) query.municipalityId = municipalityId || null;
-    }
   }
 
   const reports = await Report.find(query)
@@ -395,7 +387,7 @@ const categorySearchTerms = Object.entries({
   vandalism: ['तोड़फोड़', 'तोडफोड'],
 });
 
-async function addReportSearch(filter, value, allowReporterSearch = false) {
+async function addReportSearch(filter, value, { staff = false } = {}) {
   if (typeof value !== 'string') return;
   const query = value.trim().slice(0, 100);
   const ticketId = query.replace(/^#/, '');
@@ -407,15 +399,11 @@ async function addReportSearch(filter, value, allowReporterSearch = false) {
   if (!words.length) return;
   filter.$and = await Promise.all(words.map(async (word) => {
     const matcher = new RegExp(word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
-    const [reporters, wards] = await Promise.all([
-      allowReporterSearch ? User.find({ $or: [{ name: matcher }, { phone: matcher }, { email: matcher }] }).distinct('_id') : [],
-      Authority.find({ name: matcher }).distinct('_id'),
-    ]);
-    const fields = [
-      { description: matcher }, { address: matcher }, { category: matcher },
-      { authorityId: { $in: wards } },
-    ];
-    if (reporters.length) fields.push({ reporterId: { $in: reporters } });
+    const fields = [{ category: matcher }];
+    if (staff) {
+      const wards = await Authority.find({ name: matcher }).distinct('_id');
+      fields.push({ description: matcher }, { address: matcher }, { authorityId: { $in: wards } });
+    }
     const matchingCategories = categorySearchTerms.filter(([, terms]) => terms.includes(word)).map(([category]) => category);
     if (matchingCategories.length) fields.push({ category: { $in: matchingCategories } });
     if (/^#?[a-f\d]{4,23}$/i.test(word)) {
@@ -480,7 +468,7 @@ exports.getFeed = async (req, res) => {
       .limit(limitNum);
   }
 
-  const sanitized = docs.map((r) => sanitizeReportForPublic(r, req.user?._id));
+  const sanitized = docs.map((r) => serializeReport(r, req.user?._id, { summary: true }));
   res.json({ success: true, count: sanitized.length, page: pageNum, reports: sanitized });
 };
 
@@ -493,7 +481,7 @@ exports.getMyReports = async (req, res) => {
 };
 
 exports.getRepairEvidence = async (req, res) => {
-  if (getUserWardId(req.user)) {
+  if (!canSupervise(req)) {
     return res.status(403).json({ success: false, message: 'Repair evidence requires area administrator access.' });
   }
 
@@ -535,7 +523,9 @@ exports.getRepairEvidence = async (req, res) => {
       .select('description photoUrl resolvedPhotoUrl resolvedAt')
       .populate('authorityId', 'name department')
       .sort({ _id: -1 }).limit(EVIDENCE_PAGE_SIZE + 1).lean();
-    const reports = matches.slice(0, EVIDENCE_PAGE_SIZE);
+    const reports = matches.slice(0, EVIDENCE_PAGE_SIZE).map((report) => ({
+      ...report, photoUrl: reportPhotoUrl(report.photoUrl), resolvedPhotoUrl: reportPhotoUrl(report.resolvedPhotoUrl),
+    }));
     return res.json({ reports, nextCursor: matches.length > reports.length ? String(reports.at(-1)._id) : null });
   }
 
@@ -597,9 +587,11 @@ exports.getAllReports = async (req, res) => {
     const teamIds = scope === null ? [] : await Authority.distinct('_id', { department, ...(scope ? { _id: scope } : {}) });
     filter.authorityId = { $in: teamIds };
   }
-  await addReportSearch(filter, q, isNationalAdmin(req.user));
+  await addReportSearch(filter, q, { staff: true });
   const areaFilter = await scopedReportFilter(req);
   if (areaFilter) (filter.$and ??= []).push(areaFilter);
+  const categories = reportCategoryAccess(req.user);
+  if (categories) (filter.$and ??= []).push({ category: { $in: categories } });
 
   const pageNum = Math.max(1, parseInt(page, 10) || 1);
   const limitNum = Math.min(1000, Math.max(1, parseInt(limit, 10) || 100));
@@ -623,7 +615,6 @@ exports.getAllReports = async (req, res) => {
       ])).map((row) => row._id);
       query = Report.find({ _id: { $in: ids } });
     }
-    if (isNationalAdmin(req.user)) query.populate('reporterId', 'name email phone isPhoneVerified isEmailVerified');
     const records = await query
       .populate('authorityId', 'name department')
       .populate('municipalityId', 'name');
@@ -640,7 +631,7 @@ exports.getAllReports = async (req, res) => {
     page: pageNum,
     totalPages: Math.max(1, Math.ceil(totalCount / limitNum)),
     ...(attention === 'true' ? { attention: true } : {}),
-    reports: reports.map((report) => serializeStaffReport(report, req.user)),
+    reports: reports.map(serializeStaffReport),
   });
 };
 
@@ -656,6 +647,8 @@ exports.getReportAnalytics = async (req, res) => {
 
   const regionalTeams = await scopedTeamIds(req);
   if (regionalTeams) Object.assign(matchFilter, await scopedReportFilter(req));
+  const categories = reportCategoryAccess(req.user);
+  if (categories) matchFilter.category = { $in: categories };
   const authFilter = regionalTeams ? { _id: { $in: regionalTeams } } : userWardId ? { _id: userWardId } : {};
   const overdueCutoff = new Date(Date.now() - ON_TIME_HOURS * 3600000);
   const isOpenReport = { $not: [{ $in: ['$status', ['resolved', 'rejected']] }] };
@@ -866,6 +859,9 @@ exports.updateStatus = async (req, res) => {
   const report = await Report.findById(req.params.id);
   if (!report) return res.status(404).json({ success: false, message: 'Report not found' });
 
+  if (!canSupervise(req) && ['submitted', 'rejected'].includes(status)) {
+    return res.status(403).json({ success: false, message: 'Only an area administrator can return a report to intake or reject it.' });
+  }
   if (!(await assertAdminWardAccess(req, report))) {
     return res.status(403).json({
       success: false,
@@ -920,7 +916,7 @@ exports.updateStatus = async (req, res) => {
   await report.save();
 
   if (status === 'resolved' && previousStatus !== 'resolved' &&
-      serializeStaffReport(report).resolvedOnTime && !report.staffRecognitionAwarded) {
+      resolutionTiming(report).resolvedOnTime && !report.staffRecognitionAwarded) {
     try {
       const award = await Report.updateOne(
         { _id: report._id, staffRecognitionAwarded: { $ne: true } },
@@ -932,6 +928,7 @@ exports.updateStatus = async (req, res) => {
           title: 'Thank you for resolving this report on time',
           message: 'You submitted repair evidence within the existing 72-hour response window.',
           reportId: report._id, link: `/admin?ticket=${report._id}`,
+          reportCategory: report.category,
         });
       }
     } catch (err) {
@@ -948,14 +945,13 @@ exports.updateStatus = async (req, res) => {
     notifyReportStatusUpdated({
       io: req.app.get('io'),
       report,
-      note: cleanNote,
     });
   }
 
-  const updatedReport = await fetchReportForView(report._id, req.user);
+  const updatedReport = await fetchReportForView(report._id);
   emitReportEvent(req, 'report:updated', updatedReport || report);
 
-  res.json({ success: true, report: serializeStaffReport(updatedReport || report, req.user) });
+  res.json({ success: true, report: serializeStaffReport(updatedReport || report) });
 };
 
 /**
@@ -1049,6 +1045,9 @@ exports.reopenReport = async (req, res) => {
  * PATCH /api/reports/:id/manage (Admin only)
  */
 exports.manageReport = async (req, res) => {
+  if (!canSupervise(req)) {
+    return res.status(403).json({ success: false, message: 'Only an area administrator can change routing or priority.' });
+  }
   const { authorityId, municipalityId, priority, note } = req.body;
   const report = await Report.findById(req.params.id);
   if (!report) return res.status(404).json({ success: false, message: 'Report not found' });
@@ -1070,14 +1069,11 @@ exports.manageReport = async (req, res) => {
   }
 
   if (municipalityId !== undefined) {
-    if (!isNationalAdmin(req.user)) {
-      return res.status(403).json({ success: false, message: 'Only a national administrator can move a report to a city queue.' });
-    }
     if (authorityId !== undefined || typeof municipalityId !== 'string' || !mongoose.isObjectIdOrHexString(municipalityId)) {
       return res.status(400).json({ success: false, message: 'Choose one valid city queue.' });
     }
-    const city = await Jurisdiction.findOne({ _id: municipalityId, type: 'municipality' }).select('name').lean();
-    if (!city) return res.status(404).json({ success: false, message: 'City not found.' });
+    const city = await Jurisdiction.findOne({ ...jurisdictionFilter(req.staffScope), _id: municipalityId, type: 'municipality' }).select('name').lean();
+    if (!city) return res.status(req.staffScope ? 403 : 404).json({ success: false, message: 'Choose a city in your assigned area.' });
     if (previousAuthorityId || previousMunicipalityId !== String(city._id)) {
       report.authorityId = null;
       report.municipalityId = city._id;
@@ -1087,9 +1083,6 @@ exports.manageReport = async (req, res) => {
   }
 
   if (authorityId !== undefined) {
-    if (getUserWardId(req.user)) {
-      return res.status(403).json({ success: false, message: 'Only a super admin can reassign wards.' });
-    }
     if (req.staffScope && !(await scopedTeamIds(req)).some((id) => String(id) === authorityId)) {
       return res.status(403).json({ success: false, message: 'Choose a department team in your assigned area.' });
     }
@@ -1140,15 +1133,17 @@ exports.manageReport = async (req, res) => {
     }
   }
 
-  const updatedReport = await fetchReportForView(report._id, req.user);
-  emitReportEvent(req, 'report:updated', updatedReport || report);
-  if (previousAuthorityId !== String(report.authorityId || '') || previousMunicipalityId !== String(report.municipalityId || '')) {
+  const updatedReport = await fetchReportForView(report._id);
+  const moved = previousAuthorityId !== String(report.authorityId || '') || previousMunicipalityId !== String(report.municipalityId || '');
+  await emitReportEvent(req, 'report:updated', updatedReport || report,
+    moved ? { authorityId: previousAuthorityId, municipalityId: previousMunicipalityId } : undefined);
+  if (moved) {
     const io = req.app.get('io');
-    if (previousAuthorityId) io?.to(`admins:ward:${previousAuthorityId}`).emit('report:deleted', { id: String(report._id) });
+    if (previousAuthorityId && io) emitQueueRoom(io, `admins:ward:${previousAuthorityId}`, report.category, 'report:deleted', { id: String(report._id) });
     notifyOfficersNewReport({ io, report, authority: nextAuthority });
   }
 
-  res.json({ success: true, report: serializeStaffReport(updatedReport || report, req.user) });
+  res.json({ success: true, report: serializeStaffReport(updatedReport || report) });
 };
 
 /**
@@ -1181,7 +1176,7 @@ exports.upvoteReport = async (req, res) => {
     {
       updatePipeline: true,
       returnDocument: 'after',
-      projection: { upvoteCount: 1, upvotes: 1, authorityId: 1, reporterId: 1 },
+      projection: { upvoteCount: 1, upvotes: 1, authorityId: 1, municipalityId: 1, reporterId: 1, category: 1 },
     }
   );
 
@@ -1199,9 +1194,10 @@ exports.upvoteReport = async (req, res) => {
     const votePayload = { _id: updated._id, upvoteCount: finalCount };
     io.to('admins:global').emit('report:upvote', votePayload);
     if (wardId) {
-      io.to(`admins:ward:${wardId}`).emit('report:upvote', votePayload);
+      emitQueueRoom(io, `admins:ward:${wardId}`, updated.category, 'report:upvote', votePayload);
     }
     io.to('citizens').emit('report:upvote', votePayload);
+    await emitAreaQueueEvent(io, 'report:upvote', votePayload, updated);
   }
 
   res.json({
@@ -1245,6 +1241,9 @@ exports.flagReport = async (req, res) => {
 };
 
 exports.clearFlags = async (req, res) => {
+  if (!canSupervise(req)) {
+    return res.status(403).json({ success: false, message: 'Only an area administrator can clear report flags.' });
+  }
   const report = await Report.findById(req.params.id);
   if (!report) return res.status(404).json({ success: false, message: 'Report not found' });
 
@@ -1258,14 +1257,14 @@ exports.clearFlags = async (req, res) => {
   report.flags = [];
   await report.save();
 
-  const populated = await fetchReportForView(report._id, req.user);
+  const populated = await fetchReportForView(report._id);
   emitReportEvent(req, 'report:updated', populated || report);
 
-  res.json({ success: true, report: serializeStaffReport(populated || report, req.user) });
+  res.json({ success: true, report: serializeStaffReport(populated || report) });
 };
 
 exports.getReportById = async (req, res) => {
-  const report = await fetchReportForView(req.params.id, req.user);
+  const report = await fetchReportForView(req.params.id);
   if (!report) return res.status(404).json({ success: false, message: 'Not found' });
 
   const isAdmin = req.user.role === 'admin' || Boolean(req.staffScope);
@@ -1276,10 +1275,29 @@ exports.getReportById = async (req, res) => {
     });
   }
 
-  res.json({
+  res.set('Cache-Control', 'private, no-store').json({
     success: true,
-    report: isAdmin ? serializeStaffReport(report, req.user) : sanitizeReportForPublic(report, req.user._id),
+    report: isAdmin ? serializeStaffReport(report) : sanitizeReportForPublic(report, req.user._id),
+    ...(canSupervise(req) && { canViewReporterContact: Boolean(report.reporterId && !report.isReporterDeleted) }),
   });
+};
+
+exports.revealReporterContact = async (req, res) => {
+  if (!canSupervise(req)) return res.status(403).json({ success: false, message: 'A verified official appointment is required.' });
+  const { purpose } = req.body || {};
+  if (!ReporterAccessLog.purposes.includes(purpose)) {
+    return res.status(400).json({ success: false, message: 'Choose a reason to view reporter contact details.' });
+  }
+  const { id } = req.params;
+  if (!mongoose.isObjectIdOrHexString(id)) return res.status(400).json({ success: false, message: 'Invalid report ID.' });
+  const report = await Report.findById(id).select('reporterId isReporterDeleted authorityId municipalityId').lean();
+  if (!report || !(await assertAdminWardAccess(req, report))) {
+    return res.status(404).json({ success: false, message: 'Report not found in your assigned area.' });
+  }
+  const reporter = report.reporterId && !report.isReporterDeleted
+    ? await User.findById(report.reporterId).select('name email phone -_id').lean() : null;
+  if (reporter) await ReporterAccessLog.create({ actorId: req.user._id, reportId: report._id, purpose });
+  res.set('Cache-Control', 'private, no-store').json({ reporter });
 };
 
 const geocodeCache = new Map();
@@ -1370,15 +1388,18 @@ exports.reverseGeocode = async (req, res) => {
 };
 
 exports.deleteReport = async (req, res) => {
+  const supervisor = canSupervise(req);
+  if (req.user.role === 'admin' && !supervisor) {
+    return res.status(403).json({ success: false, message: 'Only an area administrator can permanently delete reports.' });
+  }
   const report = await Report.findById(req.params.id);
   if (!report) {
     return res.status(404).json({ success: false, message: 'Report not found' });
   }
 
-  const isAdmin = req.user.role === 'admin';
   const isOwner = Boolean(report.reporterId && String(report.reporterId) === String(req.user._id));
 
-  if (isAdmin) {
+  if (supervisor) {
     if (!(await assertAdminWardAccess(req, report))) {
       return res.status(403).json({
         success: false,
@@ -1399,7 +1420,7 @@ exports.deleteReport = async (req, res) => {
   const wardId = report.authorityId?._id || report.authorityId;
 
   // Claw back creation points if a citizen withdraws their own report
-  if (!isAdmin && isOwner && report.pointsAwardedOnCreate) {
+  if (!supervisor && isOwner && report.pointsAwardedOnCreate) {
     await awardPoints(req.user._id, -10);
     await refreshUserBadges(req.user._id);
   }
@@ -1417,9 +1438,10 @@ exports.deleteReport = async (req, res) => {
   if (io) {
     io.to('admins:global').emit('report:deleted', { id: req.params.id });
     if (wardId) {
-      io.to(`admins:ward:${wardId}`).emit('report:deleted', { id: req.params.id });
+      emitQueueRoom(io, `admins:ward:${wardId}`, report.category, 'report:deleted', { id: req.params.id });
     }
     io.to('citizens').emit('report:deleted', { id: req.params.id });
+    await emitAreaQueueEvent(io, 'report:deleted', { id: req.params.id }, report);
   }
 
   res.json({ success: true, message: 'Report deleted successfully', id: req.params.id });

@@ -2,6 +2,7 @@ const mongoose = require('mongoose');
 const bcrypt = require('bcryptjs');
 const User = require('../models/User');
 const { readResidence } = require('../services/residenceService');
+const { normalizeIndianMobile } = require('../services/smsService');
 const Report = require('../models/Report');
 const ReportCapture = require('../models/ReportCapture');
 const Notification = require('../models/Notification');
@@ -64,6 +65,18 @@ const anonymizeUserReportsAndInteractions = async (userId) => {
     [{ $set: { upvoteCount: { $size: { $ifNull: ['$upvotes', []] } } } }],
     { updatePipeline: true }
   );
+};
+
+const removeAccountData = (userId) => Promise.all([
+  anonymizeUserReportsAndInteractions(userId), Notification.deleteMany({ userId }),
+]);
+
+exports.removeAccount = async (req, filter) => {
+  const deleted = await User.findOneAndDelete(filter);
+  if (!deleted) return false;
+  disconnectUser(req, deleted._id);
+  await removeAccountData(deleted._id);
+  return true;
 };
 
 exports.getMyStats = async (req, res) => {
@@ -137,18 +150,21 @@ exports.updateMe = async (req, res) => {
   if (!user) return res.status(404).json({ success: false, message: 'User not found' });
 
   if (name !== undefined) {
-    const cleanName = String(name).trim();
-    if (!cleanName) {
-      return res.status(400).json({ success: false, message: 'Name cannot be empty.' });
+    const cleanName = typeof name === 'string' && name.trim();
+    if (!cleanName || cleanName.length > 100) {
+      return res.status(400).json({ success: false, message: 'Enter a name of up to 100 characters.' });
     }
     user.name = cleanName;
   }
 
   if (phone !== undefined) {
-    const cleanPhone = String(phone).trim();
+    const cleanPhone = normalizeIndianMobile(phone);
+    if (!cleanPhone && phone !== '' && phone !== null) {
+      return res.status(400).json({ success: false, message: 'Enter a valid Indian mobile number or leave it blank.' });
+    }
     if (cleanPhone !== (user.phone || '')) {
+      if (!cleanPhone || normalizeIndianMobile(user.phone) !== cleanPhone) user.isPhoneVerified = false;
       user.phone = cleanPhone;
-      user.isPhoneVerified = false;
       user.phoneOtp = null;
       user.phoneOtpExpires = null;
     }
@@ -235,10 +251,7 @@ exports.deleteMyAccount = async (req, res) => {
   }
 
   const userId = req.user._id;
-  await Promise.all([
-    anonymizeUserReportsAndInteractions(userId),
-    Notification.deleteMany({ userId }),
-  ]);
+  await removeAccountData(userId);
   await User.findByIdAndDelete(userId);
   disconnectUser(req, userId);
 
@@ -420,11 +433,9 @@ exports.deleteUserByAdmin = async (req, res) => {
       .json({ success: false, message: 'You cannot delete your own admin account here.' });
   }
 
-  const deleted = await User.findOneAndDelete({ _id: id, jurisdictionId: null });
-  if (!deleted) return res.status(404).json({ success: false, message: 'User not found.' });
-
-  await Promise.all([anonymizeUserReportsAndInteractions(id), Notification.deleteMany({ userId: id })]);
-  disconnectUser(req, id);
+  if (!(await exports.removeAccount(req, { _id: id, jurisdictionId: null }))) {
+    return res.status(404).json({ success: false, message: 'User not found.' });
+  }
 
   res.json({ success: true, message: 'User deleted and civic records anonymized.', id });
 };

@@ -4,7 +4,6 @@ import {
   KeyboardAvoidingView, Platform, ActivityIndicator, StatusBar,
 } from 'react-native';
 import { useAuth } from '../context/AuthContext';
-import { API_URL } from '../api/client';
 import { COLORS, SPACING, RADIUS, SHADOWS } from '../utils/theme';
 
 export default function AuthScreen() {
@@ -22,8 +21,8 @@ export default function AuthScreen() {
     if (!isLogin && !name.trim()) {
       return Alert.alert('Missing details', 'Please enter your name.');
     }
-    if (!isLogin && password.length < 6) {
-      return Alert.alert('Weak Password', 'Password must be at least 6 characters long.');
+    if (!isLogin && password.length < 8) {
+      return Alert.alert('Password too short', 'Use at least 8 characters.');
     }
     setLoading(true);
     try {
@@ -36,7 +35,7 @@ export default function AuthScreen() {
       const msg =
         err.response?.data?.message ||
         (err.message === 'Network Error'
-          ? `Cannot connect to server at ${API_URL}. Ensure your phone and PC are on the same Wi-Fi and the backend is running.`
+          ? 'Could not reach FixMyCity. Check your connection and try again.'
           : err.message) ||
         'Something went wrong.';
       Alert.alert(isLogin ? 'Sign In Failed' : 'Registration Failed', msg);
@@ -54,10 +53,10 @@ export default function AuthScreen() {
       >
         <View style={styles.top}>
           <View style={styles.mark}>
-            <Text style={styles.markText}>RC</Text>
+            <Text style={styles.markText}>FC</Text>
           </View>
-          <Text style={styles.title}>Reality Check</Text>
-          <Text style={styles.tagline}>Civic accountability, simplified</Text>
+          <Text style={styles.title}>FixMyCity</Text>
+          <Text style={styles.tagline}>Report and track local civic issues</Text>
         </View>
 
         <View style={styles.card}>
@@ -125,7 +124,6 @@ export default function AuthScreen() {
           </TouchableOpacity>
         </View>
 
-        <Text style={styles.footer}>v1.0 · Secure JWT Authentication</Text>
       </KeyboardAvoidingView>
     </View>
   );

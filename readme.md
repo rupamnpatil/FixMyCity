@@ -469,6 +469,10 @@ Import the Postman collection from `docs/postman_collection.json` and run the re
 3. From `mobile`, sign in to the project's Expo account and use `eas init` to link the app if needed. In EAS, set `EXPO_PUBLIC_API_URL` and `EXPO_PUBLIC_WEB_URL` separately for the `preview` and `production` environments. Use HTTPS origins without `/api`. Point preview to staging and production to the live services. These variables are embedded in the app and are public.
 4. Use `eas build --platform android --profile development` with `npm run dev-client` for development. Use `eas build --platform android --profile preview` to install a standalone APK. On a real device, verify signup and OTP, photo/location permissions, report submission, staff resolution, citizen status updates, and account deletion against staging.
 
+### Restrict previously uploaded report photos
+
+After deploying the API that supports authenticated photos, run `npm run privacy:photos` from `backend` to count old public references in the configured database. Test `npm run privacy:photos -- --apply` on staging storage first. For production, confirm the database and Cloudinary account, then run the same command with production settings. It updates stored links and requests invalidation of old public links. Re-run the dry run to check for remaining references. The command lists a count for other storage providers whose links need separate review.
+
 ### Two-district web pilot
 
 #### National municipal boundary catalog
@@ -482,12 +486,20 @@ npm run catalog:municipal -- "C:\Users\ASUS\Downloads\SBM_ULBs (4).geojson"
 npm run catalog:municipal -- "C:\Users\ASUS\Downloads\SBM_ULBs (4).geojson" --apply
 ```
 
-1. **National admin** adds states or union territories in **Areas and staff** and appoints state admins. The national admin can also appoint staff in lower areas and use **Needs attention** to send unmatched reports to the correct city queue.
-2. **State admin** adds districts under their assigned state, appoints district admins and can check coverage for cities in their state.
-3. **District admin** adds a city using **Local body**, selects it, and opens **Find city boundary**. The catalog offers shapes from the city's state and district. Clear the search to browse that district. Preview the outline, compare it to the city's current service limits and confirm before using it. Appoint the city admin from the same area.
-4. **City admin** works the city's queue under **Manage Reports**. City admins can appoint officers to their local teams and can resolve reports with repair evidence. District and state admins can see reports from the areas below them.
+1. **Super Admin** defines the area hierarchy, designates verified officials, and uses **Needs attention** to send unmatched reports to the appropriate city queue.
+2. **Senior state officials** supervise reports, staff, districts, and local bodies in their assigned state.
+3. **District Collectors** supervise their districts and can add local bodies. Select a local body and use **Find city boundary** to review and activate coverage for that city.
+4. **Nagar Parishad heads** supervise their local body. They can appoint operations staff or assign officers to teams. Staff can update reports and resolve them using repair evidence.
 
 The catalog skips records with missing identity fields, repeated source codes or unsupported geometry. Check places that are missing and verify boundaries with their local bodies. If a city is missing from the catalog, a national admin can upload a verified single-city GeoJSON. Use **Wards and teams → Test routing** to test pins inside, near the edge and outside any coverage you activate.
+
+State and district queues include reports routed to their descendant cities and teams. Creating a staff account alone leaves earlier, unassigned reports in the national review queue. Confirming a city boundary through **Areas and staff** also matches earlier reports using their saved GPS pins. For a city whose boundary is already active, select the city and click **Match earlier reports**. Existing assignments and ambiguous locations stay as they are. A national admin can use **Link ward** to bring a legacy team's existing queue into the appropriate city hierarchy.
+
+The Super Admin verifies and appoints senior state officials, district collectors, and Nagar Parishad heads through **Areas and staff → Appoint official**. To upgrade an existing area staff account, use **Designate as official** after checking the holder and work email. Existing area staff keep their complaint queues and operate as staff until designated. Use **Revoke official appointment** to return a verified official to an operations role and invalidate their session.
+
+Verified officials manage staff and complaints within their own jurisdiction. Operations staff handle reports assigned to their area or team. To contact a reporter, a verified official or Super Admin opens the individual report, chooses a reason, and clicks **View contact details**. The access log records who opened the contact details, for which report, when, and why. Routine ticket responses leave contact details out.
+
+**Remove staff** permanently removes the staff login and preserves complaint history. **Remove area** is available for empty areas after their routing settings and dependencies have been cleared. You can clear a saved city boundary or map location while keeping the city and its existing complaints.
 
 For city-based routing, set `GEOCODER_BASE_URL` on the backend to a dedicated Nominatim-compatible service that provides `/search`, `/lookup`, and `/reverse`. In **Areas and staff**, select a city under its district, choose **Set city location**, and save the matching result. Use **Add staff** to appoint the city admin. A report can route to the city's queue from its GPS pin without a ward. Existing linked wards and saved city coverage take priority. A national admin can move an unassigned report from **Needs attention** to a city queue. Test pins at the city centre and near its edges because reverse geocoding uses the closest suitable mapped feature. [Nominatim reverse lookup](https://nominatim.org/release-docs/latest/api/Reverse/#how-it-works)
 

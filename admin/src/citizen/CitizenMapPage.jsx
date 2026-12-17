@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { MapContainer, TileLayer, CircleMarker, Marker, Popup, Tooltip, useMap, useMapEvents } from 'react-leaflet';
 import 'leaflet/dist/leaflet.css';
@@ -30,10 +30,17 @@ function CurrentLocation({ position }) {
     pathOptions={{ color: '#fff', weight: 3, fillColor: '#1d4ed8', fillOpacity: 1 }} />;
 }
 
-function ReportMarkers({ reports, getCategoryLabel, getStatusLabel }) {
+function ReportMarkers({ reports, getCategoryLabel, getStatusLabel, fitReports }) {
   const { t } = useLanguage();
   const map = useMapEvents({ zoomend: () => setZoom(map.getZoom()) });
   const [zoom, setZoom] = useState(() => map.getZoom());
+  const fitted = useRef(false);
+  useEffect(() => {
+    if (!fitReports || fitted.current || !reports.length) return;
+    fitted.current = true;
+    const points = reports.map(({ location }) => [location.coordinates[1], location.coordinates[0]]);
+    map.fitBounds(points, { padding: [32, 32], maxZoom: 15, animate: false });
+  }, [fitReports, map, reports]);
   const groups = useMemo(() => {
     const cells = new Map();
     for (const report of reports) {
@@ -103,15 +110,19 @@ export default function CitizenMapPage() {
     );
   };
 
-  useEffect(() => {
+  const loadReports = useCallback(() => {
     client
-      .get('/reports/feed?limit=120')
-      .then((res) => setReports(res.data?.reports || []))
+      .get('/reports/my')
+      .then((res) => {
+        setReports(res.data?.reports || []);
+        setLoadError(false);
+      })
       .catch(() => setLoadError(true));
   }, []);
+  useEffect(loadReports, [loadReports]);
   useSocket(
-    (report) => setReports((current) => [report, ...current.filter((item) => item._id !== report._id)]),
-    (report) => setReports((current) => current.map((item) => item._id === report._id ? report : item)),
+    loadReports,
+    loadReports,
     ({ id }) => setReports((current) => current.filter((item) => item._id !== id)),
   );
 
@@ -128,16 +139,16 @@ export default function CitizenMapPage() {
             {t(demoMode ? 'citizenUI.mapIntro' : 'citizenUI.mapBrowseIntro')}
           </p>
         </div>
-        <Link
-          to="/app/report"
-          className="civic-button civic-button--primary"
-        >
-          <Plus className="w-4 h-4" />
-          <span>{t('citizenUI.newReport')}</span>
-        </Link>
+        <div className="hidden lg:block">
+          <Link to="/app/report" className="civic-button civic-button--primary">
+            <Plus className="w-4 h-4" />
+            <span>{t('citizenUI.newReport')}</span>
+          </Link>
+        </div>
       </div>
 
-      {loadError && <p role="alert" className="rounded-xl bg-red-50 p-3 text-sm text-red-800">{t('citizenUI.markersError')}</p>}
+      {loadError && <p role="alert" className="rounded-xl bg-red-50 p-3 text-sm text-red-800">{t('citizenUI.markersError')}{' '}
+        <button type="button" className="font-bold underline" onClick={loadReports}>{t('myReports.retry')}</button></p>}
       <div className="civic-panel relative isolate h-[68dvh] overflow-hidden">
         <button type="button" onClick={useCurrentLocation} disabled={gpsStatus === 'locating'}
           className="absolute top-3 right-3 z-[500] inline-flex min-h-11 cursor-pointer items-center gap-2 rounded-xl border border-emerald-200 bg-white px-3 text-sm font-bold text-emerald-900 shadow-sm hover:bg-emerald-50 disabled:opacity-75">
@@ -146,8 +157,8 @@ export default function CitizenMapPage() {
           {t(gpsStatus === 'locating' ? 'liveMap.locating' : 'reportForm.gpsBtn')}
         </button>
         <MapContainer
-          center={demoMode ? [18.5204, 73.8567] : [19.4, 72.82]}
-          zoom={demoMode ? 12 : 10}
+          center={demoMode ? [18.5204, 73.8567] : [22.5, 79]}
+          zoom={demoMode ? 12 : 4}
           className="z-0"
           style={{ width: '100%', height: '100%' }}
         >
@@ -162,7 +173,7 @@ export default function CitizenMapPage() {
           />
           {demoMode && <ClickPinHandler onSelect={setDraftPin} />}
 
-          <ReportMarkers reports={valid} getCategoryLabel={getCategoryLabel} getStatusLabel={getStatusLabel} />
+          <ReportMarkers reports={valid} fitReports={!demoMode && !gpsStatus} getCategoryLabel={getCategoryLabel} getStatusLabel={getStatusLabel} />
           {gpsPosition && <CurrentLocation position={gpsPosition} />}
 
           {draftPin && (

@@ -1,7 +1,7 @@
 import React, { useState, useCallback } from 'react';
 import {
   View, Text, FlatList, TouchableOpacity, StyleSheet,
-  Image, ActivityIndicator, RefreshControl, StatusBar,
+  ActivityIndicator, RefreshControl, StatusBar,
 } from 'react-native';
 import { useFocusEffect } from '@react-navigation/native';
 import client from '../api/client';
@@ -136,36 +136,8 @@ export default function FeedScreen({ navigation }) {
                 </View>
               </View>
 
-              {item.photoUrl && (
-                <Image source={{ uri: item.photoUrl }} style={styles.image} />
-              )}
-
-              <Text style={styles.desc} numberOfLines={2}>
-                {item.description}
-              </Text>
-
-              {item.address ? (
-                <Text style={styles.address} numberOfLines={1}>
-                  {item.address}
-                </Text>
-              ) : null}
-
               <View style={styles.footer}>
-                <View style={styles.userRow}>
-                  <View style={styles.avatar}>
-                    <Text style={styles.avatarText}>
-                      {item.reporterId?.name?.[0]?.toUpperCase() || '?'}
-                    </Text>
-                  </View>
-                  <View>
-                    <Text style={styles.userName}>{item.reporterId?.name || 'Anonymous'}</Text>
-                    <Text style={styles.date}>
-                      {new Date(item.createdAt).toLocaleDateString('en-IN', {
-                        day: 'numeric', month: 'short',
-                      })}
-                    </Text>
-                  </View>
-                </View>
+                <Text style={styles.userName}>{item.isOwnReport ? 'My report' : 'Report details are private'}</Text>
 
                 <TouchableOpacity
                   style={[styles.vote, hasUpvoted && styles.voteActive]}

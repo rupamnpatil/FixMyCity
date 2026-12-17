@@ -13,6 +13,7 @@ export const residenceLabels = {
     emailUnavailable: 'The email sender is unavailable. Alerts can still be published in the app, and email will wait in the queue.',
     emailPaused: 'Waiting for email sender', email_queued: 'Email queued', email_complete: 'Email processing complete', email_expired: 'Email stopped at expiry',
     emailAccepted: 'Accepted by sender ({count})', emailFailed: 'Failed ({count})', alertLoadError: 'Could not load alerts. Use Refresh to try again.',
+    alertExpiry: 'Expires at (IST, optional)', expiryFuture: 'Choose a future expiry time in IST.', alertExpires: 'Expires',
   },
   mr: {
     title: 'कायमचे निवासस्थान', add: 'माझा कायमचा पत्ता जोडा (ऐच्छिक)', address: 'कायमचा पत्ता', ward: 'तुमचा प्रभाग',
@@ -28,6 +29,7 @@ export const residenceLabels = {
     emailUnavailable: 'ईमेल सेवा उपलब्ध नाही. सूचना ॲपमध्ये प्रकाशित होतील आणि ईमेल रांगेत राहतील.',
     emailPaused: 'ईमेल सेवेची प्रतीक्षा', email_queued: 'ईमेल रांगेत', email_complete: 'ईमेल प्रक्रिया पूर्ण', email_expired: 'मुदत संपल्याने ईमेल थांबले',
     emailAccepted: 'ईमेल सेवेने स्वीकारले ({count})', emailFailed: 'अयशस्वी ({count})', alertLoadError: 'सूचना लोड झाल्या नाहीत. पुन्हा प्रयत्न करा.',
+    alertExpiry: 'मुदत संपण्याची वेळ (IST, ऐच्छिक)', expiryFuture: 'मुदत संपण्यासाठी पुढील तारीख आणि वेळ निवडा (IST).', alertExpires: 'मुदत',
   },
   hi: {
     title: 'स्थायी निवास', add: 'मेरा स्थायी पता जोड़ें (वैकल्पिक)', address: 'स्थायी पता', ward: 'आपका वार्ड',
@@ -43,5 +45,6 @@ export const residenceLabels = {
     emailUnavailable: 'ईमेल सेवा उपलब्ध नहीं है। ऐप में सूचनाएँ प्रकाशित होंगी और ईमेल कतार में रहेंगे।',
     emailPaused: 'ईमेल सेवा की प्रतीक्षा', email_queued: 'ईमेल कतार में', email_complete: 'ईमेल प्रक्रिया पूरी', email_expired: 'समय सीमा पर ईमेल रुके',
     emailAccepted: 'ईमेल सेवा ने स्वीकार किए ({count})', emailFailed: 'विफल ({count})', alertLoadError: 'सूचनाएँ लोड नहीं हुईं। फिर कोशिश करें।',
+    alertExpiry: 'समाप्ति का समय (IST, वैकल्पिक)', expiryFuture: 'समाप्ति के लिए आगे की तारीख और समय चुनें (IST)।', alertExpires: 'समाप्ति',
   },
 };

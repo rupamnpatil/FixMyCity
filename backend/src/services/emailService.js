@@ -146,30 +146,20 @@ const STATUS_DISPLAY = {
 
 exports.sendStatusUpdateEmail = async ({
   to,
-  name = 'Citizen',
   reportId,
-  category,
   status,
-  note,
-  address,
-  resolvedPhotoUrl,
 }) => {
   if (!to || process.env.NODE_ENV === 'test') return { skipped: true };
   if (!isEmailGatewayConfigured()) return { skipped: true, reason: 'unconfigured' };
 
   const statusLabel = STATUS_DISPLAY[status] || status;
-  const issueLabel = String(category || 'civic issue').replace(/_/g, ' ');
   const portalUrl = (process.env.CLIENT_URL || '').split(',')[0]?.trim().replace(/\/+$/, '');
   const ticketUrl = portalUrl && reportId ? `${portalUrl}/app/ticket/${reportId}` : '';
 
-  const subject = `FixMyCity Update: Your ${issueLabel} report is ${statusLabel}`;
+  const subject = `FixMyCity Update: Your report is ${statusLabel}`;
   const text = [
-    `Hello ${name},`,
-    '',
-    `Your civic report (${issueLabel}${address ? ` at ${address}` : ''}) has been updated to: ${statusLabel}.`,
-    note ? `Officer note: ${note}` : '',
-    resolvedPhotoUrl ? `Repair proof photo: ${resolvedPhotoUrl}` : '',
-    ticketUrl ? `Track details: ${ticketUrl}` : '',
+    `Your civic report has been updated to: ${statusLabel}.`,
+    ticketUrl ? `Sign in to track your report: ${ticketUrl}` : '',
     '',
     '- FixMyCity Municipal Portal',
   ]
@@ -181,19 +171,8 @@ exports.sendStatusUpdateEmail = async ({
       <p style="margin: 0 0 6px; font-size: 11px; font-weight: 800; color: #0F766E; text-transform: uppercase; letter-spacing: 1px;">Civic Status Update</p>
       <h2 style="margin: 0 0 12px; color: #0B1F3A;">${statusLabel}</h2>
       <p style="color: #475569; font-size: 14px; line-height: 1.5;">
-        Hello ${name},<br/><br/>
-        Your <strong>${issueLabel}</strong> report${address ? ` near <strong>${address}</strong>` : ''} has moved to <strong>${statusLabel}</strong>.
+        Your civic report has moved to <strong>${statusLabel}</strong>.
       </p>
-      ${
-        note
-          ? `<div style="background: #f8fafc; border-left: 4px solid #0B1F3A; padding: 12px 14px; margin: 16px 0; font-size: 13px; color: #1e293b;"><strong>Officer Remark:</strong> ${note}</div>`
-          : ''
-      }
-      ${
-        resolvedPhotoUrl
-          ? `<div style="margin: 16px 0;"><p style="font-size: 12px; font-weight: 700; color: #065f46;">Resolution Proof Photo:</p><img src="${resolvedPhotoUrl}" alt="Repair proof" style="max-width: 100%; border-radius: 8px; border: 1px solid #cbd5e1;" /></div>`
-          : ''
-      }
       ${
         ticketUrl
           ? `<a href="${ticketUrl}" style="display: inline-block; margin-top: 8px; background: #0B1F3A; color: #ffffff; text-decoration: none; font-weight: 700; font-size: 13px; padding: 10px 18px; border-radius: 8px;">View Report Timeline</a>`

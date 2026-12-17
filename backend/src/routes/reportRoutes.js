@@ -19,16 +19,19 @@ const {
   flagReport,
   clearFlags,
   getReportById,
+  revealReporterContact,
   deleteReport,
   searchLocations,
   reverseGeocode,
 } = require('../controllers/reportController');
 
-router.post('/capture', protect, startCapture);
-router.post('/', protect, upload.reportEvidence, createReport);
-router.get('/nearby', protect, getNearbyReports);
-router.get('/feed', protect, getFeed);
-router.get('/my', protect, getMyReports);
+const citizenOnly = [protect, authorize('citizen')];
+
+router.post('/capture', citizenOnly, startCapture);
+router.post('/', citizenOnly, upload.reportEvidence, createReport);
+router.get('/nearby', citizenOnly, getNearbyReports);
+router.get('/feed', citizenOnly, getFeed);
+router.get('/my', citizenOnly, getMyReports);
 router.get('/analytics', protectScoped, authorize('admin'), getReportAnalytics);
 router.get('/repair-evidence', protectScoped, authorize('admin'), getRepairEvidence);
 router.get('/search/locations', searchLocations);
@@ -37,13 +40,14 @@ router.get('/', protectScoped, authorize('admin'), getAllReports);
 router.get('/:id/voice/:evidenceId', protectScoped, getReportVoice);
 router.get('/:id/voice', protectScoped, getReportVoice);
 router.get('/:id', protectScoped, getReportById);
-router.patch('/:id', protect, editMyReport);
+router.post('/:id/reporter-contact', protectScoped, authorize('admin'), revealReporterContact);
+router.patch('/:id', citizenOnly, editMyReport);
 router.patch('/:id/status', protectScoped, authorize('admin'), upload.single('photo'), updateStatus);
 router.patch('/:id/manage', protectScoped, authorize('admin'), manageReport);
-router.post('/:id/reopen', protect, reopenReport);
-router.post('/:id/upvote', protect, upvoteReport);
-router.post('/:id/flag', protect, flagReport);
+router.post('/:id/reopen', citizenOnly, reopenReport);
+router.post('/:id/upvote', citizenOnly, upvoteReport);
+router.post('/:id/flag', citizenOnly, flagReport);
 router.delete('/:id/flags', protectScoped, authorize('admin'), clearFlags);
-router.delete('/:id', protect, deleteReport);
+router.delete('/:id', protectScoped, deleteReport);
 
 module.exports = router;

@@ -113,7 +113,7 @@ export default function CitizenReportPage() {
 
   // Look up an address only after a pin is chosen.
   useEffect(() => {
-    if (!position || addressEdited.current) return;
+    if (!demoMode || !position || addressEdited.current) return;
     const controller = new AbortController();
     addressLookup.current = controller;
     const [lat, lng] = position;

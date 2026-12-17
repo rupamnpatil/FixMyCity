@@ -1,13 +1,13 @@
 {
   "expo": {
-    "name": "Reality Check",
+    "name": "FixMyCity",
     "slug": "reality-check",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
     "splash": {
-      "image": "./assets/splash.png",
+      "image": "./assets/splash-icon.png",
       "resizeMode": "contain",
       "backgroundColor": "#0F172A"
     },
@@ -18,7 +18,7 @@
     "android": {
       "package": "com.realitycheck.app",
       "adaptiveIcon": {
-        "foregroundImage": "./assets/adaptive-icon.png",
+        "foregroundImage": "./assets/android-icon-foreground.png",
         "backgroundColor": "#0F172A"
       }
     },

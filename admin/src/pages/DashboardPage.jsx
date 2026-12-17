@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState, useMemo, useRef } from 'react';
+import React, { useCallback, useEffect, useState, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { motion, useReducedMotion } from 'framer-motion';
 import {
@@ -13,7 +13,6 @@ import {
   ExternalLink,
   Trash2,
   Upload,
-  ShieldCheck,
   Building2,
   ThumbsUp,
   RotateCcw,
@@ -71,8 +70,11 @@ export default function DashboardPage() {
   const { showToast, confirm } = useToast();
   const [searchParams, setSearchParams] = useSearchParams();
   const ticketParam = searchParams.get('ticket');
+  const viewerId = user?.id || user?._id;
   const isWardOfficer = Boolean(user?.authorityId);
   const isNationalAdmin = user?.role === 'admin' && !user.authorityId && !user.jurisdictionId;
+  const isAreaSupervisor = isNationalAdmin || user?.isAreaOfficial === true;
+  const availableStatuses = isAreaSupervisor ? STATUSES : STATUSES.filter((status) => status !== 'submitted' && status !== 'rejected');
   const needsAttention = !isWardOfficer && searchParams.get('attention') === 'true';
   const reduced = useReducedMotion();
 
@@ -80,6 +82,9 @@ export default function DashboardPage() {
   const [authorities, setAuthorities] = useState([]);
   const [departments, setDepartments] = useState([]);
   const [selected, setSelected] = useState(null);
+  const [reporterContact, setReporterContact] = useState(null);
+  const [contactPurpose, setContactPurpose] = useState('');
+  const [loadingContact, setLoadingContact] = useState(false);
   const [cityQueues, setCityQueues] = useState([]);
   const [viewMode, setViewMode] = useState('list');
   const [mapFiltersOpen, setMapFiltersOpen] = useState(false);
@@ -183,7 +188,7 @@ export default function DashboardPage() {
   useEffect(() => () => clearTimeout(realtimeReload.current), []);
   useEffect(() => () => { if (proofPreview) URL.revokeObjectURL(proofPreview); }, [proofPreview]);
 
-  const canChooseCity = Boolean(isNationalAdmin && selected && !selected.authorityId);
+  const canChooseCity = Boolean(isAreaSupervisor && selected);
   useEffect(() => {
     if (!canChooseCity) return;
     const controller = new AbortController();
@@ -279,16 +284,35 @@ export default function DashboardPage() {
   }, [queueKey]);
 
   useEffect(() => {
+    setReporterContact(null);
+    setContactPurpose('');
     if (!ticketParam) { setSelected(null); return; }
     const controller = new AbortController();
     setSelected((current) => current?._id === ticketParam ? current : null);
     client.get(`/reports/${encodeURIComponent(ticketParam)}`, { signal: controller.signal })
-      .then(({ data }) => { if (!controller.signal.aborted && data.report) setSelected(data.report); })
+      .then(({ data }) => {
+        if (controller.signal.aborted || !data.report) return;
+        setSelected(data.report);
+        if (data.canViewReporterContact === true) setReporterContact({ ticketId: ticketParam, viewerId });
+      })
       .catch((error) => {
         if (!controller.signal.aborted) showToast(error.response?.data?.message || 'Couldn’t open the report details.', 'error');
       });
     return () => controller.abort();
-  }, [ticketParam, showToast]);
+  }, [ticketParam, viewerId, showToast]);
+
+  const revealContact = async () => {
+    const request = reporterContact;
+    setLoadingContact(true);
+    try {
+      const { data } = await client.post(`/reports/${encodeURIComponent(request.ticketId)}/reporter-contact`, { purpose: contactPurpose });
+      setReporterContact((current) => current === request ? { ...current, revealed: true, details: data.reporter } : current);
+    } catch (error) {
+      showToast(error.response?.data?.message || t('staff.reporterUnavailable'), 'error');
+    } finally {
+      setLoadingContact(false);
+    }
+  };
 
   useEffect(() => {
     setAdminNote('');
@@ -320,7 +344,7 @@ export default function DashboardPage() {
     },
     (u) => {
       refreshFromEvent();
-      setSelected((prev) => (prev?._id === u._id ? { ...u, reporterId: prev.reporterId?.email ? prev.reporterId : u.reporterId } : prev));
+      setSelected((prev) => (prev?._id === u._id ? { ...prev, status: u.status, upvoteCount: u.upvoteCount } : prev));
     },
     ({ id }) => {
       refreshFromEvent();
@@ -517,12 +541,6 @@ export default function DashboardPage() {
       'Category',
       'Priority',
       'Status',
-      'Description',
-      'Ward / Zone',
-      'Address',
-      'Latitude',
-      'Longitude',
-      'Reporter',
       'Upvotes',
       'Flags',
       'Created At',
@@ -537,12 +555,6 @@ export default function DashboardPage() {
       CATEGORY_LABEL[r.category] || r.category,
       r.priority || 'medium',
       STATUS_LABELS[r.status] || r.status,
-      r.description,
-      r.authorityId?.name || r.municipalityId?.name || 'Unassigned',
-      r.address || '',
-      r.location?.coordinates?.[1] ?? '',
-      r.location?.coordinates?.[0] ?? '',
-      r.reporterId?.name || 'Citizen',
       r.upvoteCount ?? r.upvotes?.length ?? 0,
       r.flags?.length || 0,
       new Date(r.createdAt).toISOString(),
@@ -827,7 +839,8 @@ export default function DashboardPage() {
               onChange={(event) => { setFilterCategory(event.target.value); setPage(1); }}
               className="w-full rounded-lg border bg-white px-2 py-2 text-sm">
               <option value="">{t('feed.allCategories')}</option>
-              {CATEGORIES.map(({ id }) => <option key={id} value={id}>{getCategoryLabel(id)}</option>)}
+              {CATEGORIES.filter(({ id }) => !user.reportCategories || user.reportCategories.includes(id))
+                .map(({ id }) => <option key={id} value={id}>{getCategoryLabel(id)}</option>)}
             </select>
             {!isWardOfficer && (
               <select aria-label={t('staff.byWard')} value={filterAuthority}
@@ -885,7 +898,7 @@ export default function DashboardPage() {
             </button>
           </div>}
 
-          <button
+          {!loadError && <button
             type="button"
             onClick={() => fetchReports(true, page)}
             title={t('staff.sync')}
@@ -894,7 +907,7 @@ export default function DashboardPage() {
             className="civic-button civic-button--secondary !px-2"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-          </button>
+          </button>}
           <button
             type="button"
             onClick={exportCsv}
@@ -1025,7 +1038,7 @@ export default function DashboardPage() {
                     onChange={(e) => setBulkStatus(e.target.value)}
                     className="bg-white/10 border border-white/20 text-white rounded-lg px-2.5 py-1 text-xs font-bold"
                   >
-                    {STATUSES.map((s) => (
+                    {availableStatuses.map((s) => (
                       <option key={s} value={s} className="text-slate-900">
                         {getStatusLabel(s)}
                       </option>
@@ -1107,7 +1120,7 @@ export default function DashboardPage() {
                         </td>
                         <td className="py-2.5 px-3 text-[11px]">
                           <p className="font-semibold text-slate-800">
-                            {r.reporterId?.name || 'Citizen'}
+                            {t('staff.citizenShort')}
                           </p>
                           <p className="text-[10px] text-slate-400">
                             ▲ {r.upvoteCount ?? r.upvotes?.length ?? 0} upvotes
@@ -1258,14 +1271,14 @@ export default function DashboardPage() {
                         {selected.flags[selected.flags.length - 1]?.reason || 'Reported by citizen'}
                       </p>
                     </div>
-                    <button
+                    {isAreaSupervisor && <button
                       type="button"
                       disabled={updating}
                       onClick={handleClearFlags}
                       className="shrink-0 bg-white hover:bg-rose-100 text-rose-700 border border-rose-300 text-[10px] font-extrabold uppercase tracking-wider px-2.5 py-1.5 rounded-lg cursor-pointer disabled:opacity-50"
                     >
                       Clear Flags
-                    </button>
+                    </button>}
                   </div>
                 )}
 
@@ -1361,7 +1374,7 @@ export default function DashboardPage() {
                   )}
 
                   <div className="grid grid-cols-2 gap-2 pt-1">
-                    {STATUSES.filter((s) => s !== selected.status).map((s) => (
+                    {availableStatuses.filter((s) => s !== selected.status).map((s) => (
                       <button
                         key={s}
                         disabled={updating}
@@ -1376,7 +1389,7 @@ export default function DashboardPage() {
                 </div>
 
                 {/* Ward Routing & Priority */}
-                <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200 space-y-3 print:hidden">
+                {isAreaSupervisor && <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200 space-y-3 print:hidden">
                   <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500 block">
                     {t('staff.assignedPriority')}
                   </span>
@@ -1406,7 +1419,7 @@ export default function DashboardPage() {
 
                   {canChooseCity && cityQueues.length > 0 && <label className="block text-xs font-bold text-slate-600">
                     {t('staff.cityQueueAssignment')}
-                    <select disabled={updating} value={selected.municipalityId?._id || selected.municipalityId || ''}
+                    <select disabled={updating} value={selected.authorityId ? '' : selected.municipalityId?._id || selected.municipalityId || ''}
                       className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-800"
                       onChange={(event) => handleManageReport({ municipalityId: event.target.value })}>
                       <option value="" disabled>{t('areas.chooseArea')}</option>
@@ -1439,7 +1452,7 @@ export default function DashboardPage() {
                       })}
                     </div>
                   </div>
-                </div>
+                </div>}
 
                 {/* GPS & Navigation */}
                 <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200 space-y-2">
@@ -1489,34 +1502,12 @@ export default function DashboardPage() {
                 <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200 space-y-2 text-xs">
                   <div className="flex items-center justify-between">
                     <span className="font-bold text-[#0B1F3A] flex items-center gap-1.5">
-                      <span>{selected.reporterId?.name || 'Citizen'}</span>
-                      {(selected.reporterId?.isEmailVerified ||
-                        selected.reporterId?.isPhoneVerified) && (
-                        <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-                      )}
+                      <span>{t('staff.citizenShort')}</span>
                     </span>
                     <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#0F766E]">
                       <ThumbsUp className="w-3 h-3" />
                       {selected.upvoteCount ?? selected.upvotes?.length ?? 0} upvotes
                     </span>
-                  </div>
-                  <div className="flex flex-wrap gap-3 text-[11px] text-slate-600">
-                    {selected.reporterId?.email && (
-                      <a
-                        href={`mailto:${selected.reporterId.email}`}
-                        className="hover:underline font-medium"
-                      >
-                        {selected.reporterId.email}
-                      </a>
-                    )}
-                    {selected.reporterId?.phone && (
-                      <a
-                        href={`tel:${selected.reporterId.phone}`}
-                        className="text-[#0F766E] font-bold hover:underline"
-                      >
-                        {selected.reporterId.phone}
-                      </a>
-                    )}
                   </div>
                   {(selected.authorityId?.name || selected.municipalityId?.name) && (
                     <p className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-600 pt-1">
@@ -1525,6 +1516,36 @@ export default function DashboardPage() {
                     </p>
                   )}
                 </div>
+
+                {isAreaSupervisor && reporterContact?.ticketId === selected._id && reporterContact.viewerId === viewerId && (
+                  <section className="space-y-3 rounded-xl border border-slate-200 bg-white p-3.5 text-sm print:hidden"
+                    aria-label={t('staff.reporterContact')}>
+                    <h4 className="font-bold text-slate-900">{t('staff.reporterContact')}</h4>
+                    {!reporterContact.revealed ? <div className="space-y-2">
+                      <p className="text-slate-600">{t('staff.reporterAccessLogged')}</p>
+                      <label className="block font-semibold">{t('staff.reporterPurpose')}
+                        <select className="atlas-ward-input mt-1" value={contactPurpose} onChange={(event) => setContactPurpose(event.target.value)}>
+                          <option value="">{t('staff.choosePurpose')}</option>
+                          {['clarify_report', 'coordinate_repair', 'verify_resolution'].map((purpose) => <option key={purpose} value={purpose}>{t(`staff.${purpose}`)}</option>)}
+                        </select>
+                      </label>
+                      <button type="button" className="civic-button civic-button--secondary" disabled={!contactPurpose || loadingContact} onClick={revealContact}>{t('staff.revealContact')}</button>
+                    </div> : reporterContact.details ? (
+                      <dl className="space-y-2">
+                        {[
+                          ['name', t('staff.reporterName')],
+                          ['email', t('staff.reporterEmail')],
+                          ['phone', t('staff.reporterPhone')],
+                        ].map(([field, label]) => reporterContact.details[field] && (
+                          <div key={field}>
+                            <dt className="text-xs font-semibold text-slate-600">{label}</dt>
+                            <dd className="break-words font-medium text-slate-900">{reporterContact.details[field]}</dd>
+                          </div>
+                        ))}
+                      </dl>
+                    ) : <p className="text-slate-600">{t('staff.reporterUnavailable')}</p>}
+                  </section>
+                )}
 
                 {/* Audit Trail */}
                 <div>
@@ -1551,7 +1572,7 @@ export default function DashboardPage() {
                 </div>
               </div>
 
-              {!user?.jurisdictionId && <div className="p-3 border-t border-slate-200 bg-slate-50 shrink-0 print:hidden">
+              {isAreaSupervisor && <div className="p-3 border-t border-slate-200 bg-slate-50 shrink-0 print:hidden">
                 <button
                   type="button"
                   onClick={handleDelete}

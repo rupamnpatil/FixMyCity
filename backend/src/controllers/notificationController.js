@@ -1,16 +1,25 @@
 const mongoose = require('mongoose');
 const Notification = require('../models/Notification');
+const { notificationView } = require('../services/notificationService');
+const { reportCategoryAccess } = require('../services/staffScope');
+
+const inboxFilter = (user) => {
+  const filter = { userId: user._id };
+  const categories = reportCategoryAccess(user);
+  if (categories) filter.$or = [{ type: 'announcement' }, { reportCategory: { $in: categories } }];
+  return filter;
+};
 
 exports.getMyNotifications = async (req, res) => {
   const [notifications, unreadCount] = await Promise.all([
-    Notification.find({ userId: req.user._id }).sort('-createdAt').limit(40).lean(),
-    Notification.countDocuments({ userId: req.user._id, read: false }),
+    Notification.find(inboxFilter(req.user)).sort('-createdAt').limit(40).lean(),
+    Notification.countDocuments({ ...inboxFilter(req.user), read: false }),
   ]);
 
   res.json({
     success: true,
     unreadCount,
-    notifications,
+    notifications: notifications.map(notificationView),
   });
 };
 
@@ -21,7 +30,7 @@ exports.markNotificationRead = async (req, res) => {
   }
 
   const updated = await Notification.findOneAndUpdate(
-    { _id: id, userId: req.user._id },
+    { ...inboxFilter(req.user), _id: id },
     { $set: { read: true } },
     { returnDocument: 'after' }
   );
@@ -30,16 +39,16 @@ exports.markNotificationRead = async (req, res) => {
   }
 
   const unreadCount = await Notification.countDocuments({
-    userId: req.user._id,
+    ...inboxFilter(req.user),
     read: false,
   });
 
-  res.json({ success: true, notification: updated, unreadCount });
+  res.json({ success: true, notification: notificationView(updated), unreadCount });
 };
 
 exports.markAllNotificationsRead = async (req, res) => {
   await Notification.updateMany(
-    { userId: req.user._id, read: false },
+    { ...inboxFilter(req.user), read: false },
     { $set: { read: true } }
   );
   res.json({ success: true, unreadCount: 0 });

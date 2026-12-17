@@ -10,6 +10,7 @@
     "build": "tsc --noEmit && vite build",
     "build:demo": "tsc --noEmit && vite build --mode demo",
     "test:e2e": "node --test tests/demo.e2e.mjs",
+    "test:roles": "node --test tests/role-workflow.e2e.mjs",
     "lint": "oxlint",
     "preview": "vite preview"
   },

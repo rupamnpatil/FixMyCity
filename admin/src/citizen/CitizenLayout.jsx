@@ -89,8 +89,8 @@ export default function CitizenLayout() {
             );
           })}
           <div className="atlas-rail-context mt-4 rounded-xl p-2.5">
-            <span className="atlas-avatar text-sm font-bold" aria-hidden="true">{user?.name?.[0]?.toUpperCase() || 'C'}</span>
-            <span className="truncate text-sm font-bold" title={user?.name}>{user?.name}</span>
+            <span className="atlas-avatar shrink-0 text-sm font-bold" aria-hidden="true">{user?.name?.[0]?.toUpperCase() || 'C'}</span>
+            <span className="min-w-0 truncate text-sm font-bold" title={user?.name}>{user?.name}</span>
           </div>
         </nav>
         </aside>
